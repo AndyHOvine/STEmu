@@ -56,8 +56,9 @@ export class AtariST {
   // 4096; the model's own when 0); blitter: true/false (the model's when null); hz: 50 or 60
   // (the frequency TOS starts in; PAL or NTSC); tos: a TOS ROM image (EmuTOS or Atari's: it
   // boots), else STEmu's own; sampleRate; startTime (a Date: the clock's start); drives: 1 or
-  // 2 floppy drives; fastDisk: the disks turn 20 times as fast (the default in Node)
-  constructor({ model = 'st', memory = 0, blitter = null, hz = 50, tos = null, sampleRate = 48000, startTime = null, drives = 2, fastDisk = typeof window === 'undefined' } = {}) {
+  // 2 floppy drives; fastDisk: the disks turn 20 times as fast (the default in Node); monitor:
+  // 'colour' (the SC1224) or 'mono' (the SM124: high resolution, GPIP 7 low)
+  constructor({ model = 'st', memory = 0, blitter = null, hz = 50, tos = null, sampleRate = 48000, startTime = null, drives = 2, fastDisk = typeof window === 'undefined', monitor = 'colour' } = {}) {
     this.cpu = new Cpu68k(this);
     this.cpu.slots = true;
     this.files = new Map(); // GEMDOS's drive: upper-case name (with \ between folders) to Uint8Array
@@ -68,13 +69,14 @@ export class AtariST {
     this.driveCount = drives;
     this.fastDisk = fastDisk;
     this.onDiskWrite = null; // (disk, drive): a disk's image was written to
-    this.configure({ model, memory, blitter, hz, tos, startTime });
+    this.configure({ model, memory, blitter, hz, tos, startTime, monitor });
   }
 
   // another model, memory or TOS for this machine, and switched on again (reset()); the files
   // stay. A page should do this rather than make a new machine (a second one's code runs slower
   // in browsers, compiled for the first one's objects).
-  configure({ model = this.model, memory = 0, blitter = null, hz = this.hzChoice || 50, tos = this.tosImage || null, startTime = null } = {}) {
+  configure({ model = this.model, memory = 0, blitter = null, hz = this.hzChoice || 50, tos = this.tosImage || null, startTime = null, monitor = this.monitor || 'colour' } = {}) {
+    this.monitor = monitor === 'mono' ? 'mono' : 'colour';
     if (!MODELS[model]) model = 'st';
     const spec = MODELS[model];
     this.model = model;
@@ -163,7 +165,7 @@ export class AtariST {
   resetChips() {
     const now = this.cpu.cycles;
     this.mfp.reset();
-    this.mfp.setInput(7, 1); // (a colour monitor: GPIP 7 high)
+    this.mfp.setInput(7, this.monitor === 'mono' ? 0 : 1); // (the monitor: GPIP 7 low for monochrome)
     this.mfp.setInput(5, 1);
     this.mfp.setInput(4, 1);
     this.mfp.setInput(3, 1);
@@ -571,8 +573,10 @@ export class AtariST {
   // the STE's DMA sound reached a frame's end: Timer A's input, and a pulse on GPIP 7
   dmaFrameEnd() {
     this.mfp.event(0);
-    this.mfp.setInput(7, 0);
-    this.mfp.setInput(7, 1);
+    // (GPIP 7 is the monitor's line XORed with the DMA sound's activity)
+    const level = this.monitor === 'mono' ? 0 : 1;
+    this.mfp.setInput(7, level ^ 1);
+    this.mfp.setInput(7, level);
   }
 
   reschedule(t) {
@@ -734,8 +738,8 @@ export class AtariST {
     return { width: v.width, height: v.height, rgba: new Uint8Array(v.fb.buffer.slice(0, v.width * v.height * 4)) };
   }
 
-  // the colour (0xAABBGGRR) of a pixel of the picture's 320 x 200 (low resolution) or 640 x
-  // 200 (medium), its border left out
+  // the colour (0xAABBGGRR) of a pixel of the picture's 320 x 200 (low resolution), 640 x 200
+  // (medium) or 640 x 400 (high), its border left out
   pixel(x, y) {
     const v = this.video;
     const border = v.width === 768 ? 64 : 32;
@@ -746,7 +750,7 @@ export class AtariST {
   // ---------------------------------------------------------------- save states
   saveState() {
     return {
-      model: this.model, memoryKb: this.memoryKb, hasBlitter: this.hasBlitter, hzChoice: this.hzChoice,
+      model: this.model, memoryKb: this.memoryKb, hasBlitter: this.hasBlitter, hzChoice: this.hzChoice, monitor: this.monitor,
       cpu: this.cpu.saveState(),
       mem: this.mem.slice(),
       video: this.video.saveState(),

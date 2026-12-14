@@ -1,7 +1,9 @@
 // The floppy controller at register level, and a real TOS booted: EmuTOS (web/roms/emutos.img,
 // see web/roms/README.md) to its desktop on an ST and an STE, a disk's boot sector and AUTO
 // folder run under it, a program that takes the machine over and gives it back with another
-// writing a file to the disk after it, the memory controller's size test, the Mega STE's clock.
+// writing a file to the disk after it, the memory controller's size test, the Mega STE's clock;
+// the monochrome monitor (high resolution at 71 Hz, with and without EmuTOS) and the console's
+// cursor.
 // The 68000 programs are made by prg.mjs and kept in tools/test/programs/ (group 'tos').
 // GPL v2 or later, see LICENSE.
 //
@@ -13,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { AtariST } from '../../web/js/emu/st.js';
 import { readDisk } from '../../web/js/emu/disk.js';
 import { crc16 } from '../../web/js/emu/fdc.js';
+import { FONT8 } from '../../web/js/emu/font.js';
 import { makeDisk } from '../mkdisk.mjs';
 import { program, prune } from './prg.mjs';
 
@@ -547,6 +550,87 @@ function desktop(m) {
   return line && titles > 100 && pattern > 100;
 }
 
+// ---------------------------------------------------------------- the monochrome monitor, without TOS
+// Getrez, the VBLs in a second (by _hz_200), text in 8 x 16 cells, the cursor (Cursconf)
+const MONO = asm`
+start:	super
+	xbios	4,2			| Getrez
+	move.w	d0,r_rez
+	move.l	0x466.w,d6		| _frclock
+	move.l	0x4ba.w,d5		| _hz_200: a second
+	add.l	#200,d5
+1:	cmp.l	0x4ba.w,d5
+	bhi.s	1b
+	move.l	0x466.w,d0
+	sub.l	d6,d0
+	move.l	d0,r_vbls
+	pea	msg
+	gemdos	9,6			| Cconws
+	move.w	#0,-(sp)
+	move.w	#3,-(sp)
+	xbios	21,6			| Cursconf: steady
+	move.l	0x44e.w,a0
+	move.b	2(a0),r_on		| the cursor's cell (column 2), its top row
+	move.b	80*15+2(a0),r_on+1	| ... and its 16th
+	move.w	#0,-(sp)
+	clr.w	-(sp)
+	xbios	21,6			| Cursconf: hidden
+	move.b	2(a0),r_off
+	pterm0
+msg:	.asciz	"HI"
+	.bss
+r_rez:	.ds.w	1
+r_vbls:	.ds.l	1
+r_on:	.ds.b	2
+r_off:	.ds.b	2
+`;
+
+for (const name of ['MONO.TOS', 'MONO.PRG']) {
+  const p = program(PRELUDE + MONO, { group: 'tos' });
+  const m = new AtariST({ model: 'st', monitor: 'mono' });
+  const prog = m.loadPrg(p.bytes, { name });
+  const at = (l) => prog.text + p.syms[l];
+  for (let i = 0; i < 200 && !m.exited; i++) m.runFrame();
+  m.runFrame(); // (the picture with the text in it: it ended during a frame)
+  const tos = name.endsWith('.TOS');
+  if (tos) {
+    const v = m.video;
+    check('Mono: the program ran to its end', m.exited && !m.error, `${m.exited} ${m.error}`);
+    check('Mono: Getrez says high resolution (2)', m.peekWord(at('r_rez')) === 2, m.peekWord(at('r_rez')));
+    const vbls = m.peekLong(at('r_vbls'));
+    check('Mono: 71 VBLs in a second (501 lines of 224 cycles)', vbls >= 70 && vbls <= 72, vbls);
+    check('Mono: the frame is 704 x 528, the picture 640 x 400 in it', v.mono && v.width === 704 && v.height === 528 && v.frameHz === 71, `${v.width} x ${v.height}, ${v.frameHz} Hz`);
+    // the H in an 8 x 16 cell: each of the font's rows twice, black on white
+    let same = true;
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 8; x++) {
+      const ink = (FONT8[72 * 8 + (y >> 1)] >> (7 - x)) & 1;
+      if (((m.pixel(x, y) & 0xffffff) === 0) !== !!ink) same = false;
+    }
+    check('Mono: the console\'s text in 8 x 16 cells, black on white', same, shot(m, 'mono'));
+    check('Mono: the border black, the picture white where nothing is drawn', (m.pixel(-8, 100) & 0xffffff) === 0 && (m.pixel(100, 100) & 0xffffff) === 0xffffff, hex(m.pixel(-8, 100), 6));
+    check('Cursor: on for a .TOS program, its cell inverted (all 16 rows)', m.peek(at('r_on')) === 0xff && m.peek(at('r_on') + 1) === 0xff, hex(m.peekWord(at('r_on')), 4));
+    check('Cursor: Cursconf 0 takes it away', m.peek(at('r_off')) === 0, hex(m.peek(at('r_off')), 2));
+  } else check('Cursor: off for a .PRG program (Cursconf 3 doesn\'t show it)', m.peek(at('r_on')) === 0 && !m.error, hex(m.peekWord(at('r_on')), 4));
+}
+
+// the cursor blinks: a .TTP's, every 20 VBLs
+{
+  const p = program(PRELUDE + asm`
+start:	pea	msg
+	gemdos	9,6
+1:	bra.s	1b
+msg:	.asciz	"A"
+`, { group: 'tos' });
+  const m = new AtariST({ model: 'st' });
+  m.loadPrg(p.bytes, { name: 'BLINK.TTP' });
+  const cell = () => m.peek(((m.peek(0x44f) << 16) | (m.peek(0x450) << 8) | m.peek(0x451)) + 1);
+  const seen = [];
+  for (let f = 0; f < 90; f++) { m.runFrame(); seen.push(cell()); }
+  let flips = 0;
+  for (let f = 1; f < seen.length; f++) if (seen[f] !== seen[f - 1]) flips++;
+  check('Cursor: it blinks (every 20 VBLs) after the text', flips >= 3 && flips <= 5 && seen.includes(0xff) && seen.includes(0), `${flips} changes in 90 frames`);
+}
+
 if (!ROM) {
   console.log('(EmuTOS not in web/roms/emutos.img: its tests skipped; web/roms/README.md says where it comes from)');
 } else {
@@ -590,6 +674,25 @@ if (!ROM) {
   for (const [model, kb] of [['1040', 1024], ['st', 2048], ['ste', 4096], ['megaste', 2048]]) {
     const { m } = bootTos(model, null, 30, { memory: kb });
     check(`EmuTOS: ${kb}K on a ${model} found by its size test`, m.peekLong(0x42e) === kb * 1024 && m.peek(0x424) === m.mmuConfig, `${hex(m.peekLong(0x42e))} ${hex(m.peek(0x424), 2)}`);
+  }
+  // the monochrome monitor: EmuTOS in high resolution to its desktop
+  for (const model of ['st', 'ste']) {
+    const m = new AtariST({ model, tos: ROM, monitor: 'mono' });
+    m.insertDisk(makeDisk({ label: 'MONO' }), { name: 'MONO.ST' });
+    const white = (x, y) => (m.pixel(x, y) & 0xffffff) === 0xffffff;
+    // (the menu bar's line all black under its titles, the desktop's grey dither under that)
+    const desk = () => {
+      let line = 0, titles = 0, dither = 0;
+      for (let x = 0; x < 640; x++) {
+        for (let y = 14; y < 22; y++) if (!white(x, y)) { line++; break; }
+        for (let y = 2; y < 14; y++) if (!white(x, y)) titles++;
+        if (white(x, 200) !== white(x, 201) && white(x, 200) !== white(x + 1, 200)) dither++;
+      }
+      return line === 640 && titles > 200 && dither > 500;
+    };
+    let f = 0;
+    for (; f < 2000 && !desk(); f++) m.runFrame();
+    check(`Mono: EmuTOS on an ${model.toUpperCase()} to its desktop in 640 x 400 (Getrez 2, 71 Hz)`, desk() && m.video.res === 2 && m.video.frameHz === 71 && m.peek(0x44c) === 2, `${f} frames; the picture in ${shot(m, 'tos-mono-' + model)}`);
   }
   // the Mega STE: its clock, cookie and 16 MHz register
   {

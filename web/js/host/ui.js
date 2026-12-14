@@ -37,6 +37,7 @@ function el(tag, attrs = {}, html = '') {
 const MODEL_LABELS = [['st', '520ST'], ['1040', '1040ST'], ['megast', 'Mega ST'], ['ste', 'STE'], ['megaste', 'Mega STE']];
 const MEMORY_LABELS = [[0, 'Usual for the model'], [512, '512K'], [1024, '1 MB'], [2048, '2 MB'], [4096, '4 MB']];
 const HZ_LABELS = [[50, '50 Hz (PAL, Europe)'], [60, '60 Hz (NTSC, America)']];
+const MONITOR_LABELS = [['colour', 'Colour (low and medium resolution)'], ['mono', 'Monochrome (high resolution, 71 Hz)']];
 const BLITTER_LABELS = [['', 'As the model has'], ['on', 'On'], ['off', 'Off']];
 const SCANLINES = [[0, 'Off'], [0.35, 'Light'], [0.6, 'Strong']];
 const TOS_LABELS = [['none', 'None: STEmu\'s own (programs start at once)'], ['emutos', 'EmuTOS (boots to its desktop)']];
@@ -251,7 +252,7 @@ export function createUi(app, container) {
     const r = app.renderer;
     const m = app.machine;
     const info = el('p', { class: 'st-help' });
-    info.textContent = (app.program ? `${app.program} on ${m.spec.name.startsWith('Mega') ? 'a' : 'an'} ${m.spec.name} with ${m.memoryKb >= 1024 ? m.memoryKb / 1024 + ' MB' : m.memoryKb + 'K'}${m.hasBlitter ? ' and a blitter' : ''}, ${m.hzChoice} Hz` +
+    info.textContent = (app.program ? `${app.program} on ${m.spec.name.startsWith('Mega') ? 'a' : 'an'} ${m.spec.name} with ${m.memoryKb >= 1024 ? m.memoryKb / 1024 + ' MB' : m.memoryKb + 'K'}${m.hasBlitter ? ' and a blitter' : ''}, ${m.monitor === 'mono' ? 'monochrome monitor' : m.hzChoice + ' Hz'}` +
       (m.exited && !app.tosImage ? (m.error ? `: stopped (${m.error})` : `: ended (exit code ${m.exitCode})`) : '') : 'No program') +
       (app.tosImage ? `; ${app.tosName} booted` : '');
     const tosLabels = TOS_LABELS.slice();
@@ -265,6 +266,7 @@ export function createUi(app, container) {
         select('Memory', MEMORY_LABELS, app.memory || 0, (v) => app.setMachine({ memory: Number(v) })),
         select('Blitter', BLITTER_LABELS, app.blitterChoice === null ? '' : app.blitterChoice ? 'on' : 'off', (v) => app.setMachine({ blitter: v === '' ? null : v === 'on' })),
         select('Frequency', HZ_LABELS, app.hz, (v) => app.setMachine({ hz: Number(v) })),
+        select('Monitor', MONITOR_LABELS, app.monitor, (v) => app.setMachine({ monitor: v })),
         select('TOS', tosLabels, app.tosChoice, (v) => app.setTos(v)),
         el('div', { class: 'st-actions st-tos' }),
         el('p', { class: 'st-help' }, 'With a TOS the machine boots as a real one does: from the disk in drive A (a program is put in the AUTO folder of a disk made for it), to the desktop. Your own TOS image (.img, 192K or 256K) is kept in this browser; dropping one on the page picks it too.'),

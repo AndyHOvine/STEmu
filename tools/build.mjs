@@ -35,7 +35,7 @@ if (gameFile && !fs.existsSync(gameFile)) {
   console.error(`File not found: ${gameFile}`);
   process.exit(1);
 }
-const SETTINGS = ['model', 'memory', 'hz', 'blitter', 'title', 'minimal', 'touch', 'aspect', 'scanlines', 'mouse', 'run', 'args', 'tos'];
+const SETTINGS = ['model', 'memory', 'hz', 'monitor', 'blitter', 'title', 'minimal', 'touch', 'aspect', 'scanlines', 'mouse', 'run', 'args', 'tos'];
 const unknown = Object.keys(settings).filter((k) => !SETTINGS.includes(k));
 if (unknown.length) {
   console.error(`Unknown setting: ${unknown.join(', ')}. Settings are: ${SETTINGS.join(', ')}.`);
@@ -52,6 +52,10 @@ if (settings.memory && ![512, 1024, 2048, 4096].includes(Number(settings.memory)
 }
 if (settings.hz && !['50', '60'].includes(settings.hz)) {
   console.error(`Unknown hz: ${settings.hz}. Use 50 or 60.`);
+  process.exit(1);
+}
+if (settings.monitor && !['colour', 'mono'].includes(settings.monitor)) {
+  console.error(`Unknown monitor: ${settings.monitor}. Use colour or mono.`);
   process.exit(1);
 }
 if (settings.aspect && !['4:3', 'square'].includes(settings.aspect)) {
@@ -84,6 +88,7 @@ function gameConfig() {
   if (settings.model) game.model = settings.model.toLowerCase();
   if (settings.memory) game.memory = Number(settings.memory);
   if (settings.hz) game.hz = Number(settings.hz);
+  if (settings.monitor) game.monitor = settings.monitor;
   if (settings.blitter !== undefined) game.blitter = flag(settings.blitter);
   if (settings.mouse) game.mouse = settings.mouse;
   if (settings.tos) game.tos = settings.tos === 'emutos' ? 'emutos.img' : '';
@@ -182,7 +187,7 @@ if (fileUrl) {
     process.exit(1);
   }
   const model = MODELS[config.model || 'st'] || '520ST';
-  about = `${prog}${items.length > 1 ? ` (and ${items.length - 1} more file${items.length > 2 ? 's' : ''} on the drive)` : ''}, on ${/^[AEIOUS]/.test(model) ? 'an' : 'a'} ${model} at ${config.hz || 50} Hz${config.tos === 'emutos.img' ? ', booting EmuTOS' : ''}`;
+  about = `${prog}${items.length > 1 ? ` (and ${items.length - 1} more file${items.length > 2 ? 's' : ''} on the drive)` : ''}, on ${/^[AEIOUS]/.test(model) ? 'an' : 'a'} ${model} ${config.monitor === 'mono' ? 'with the monochrome monitor' : `at ${config.hz || 50} Hz`}${config.tos === 'emutos.img' ? ', booting EmuTOS' : ''}`;
 }
 
 {

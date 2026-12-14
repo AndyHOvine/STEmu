@@ -175,7 +175,8 @@ export class Input {
     if (this.mouseMode === 'capture') {
       // the browser's pixels to the mouse's counts (about one a low-resolution pixel at the
       // picture's size on the page), the fractions carried over
-      const scale = this.renderer && this.renderer.viewport.w ? 384 / (this.renderer.viewport.w / (this.renderer.dpr || 1)) : 1;
+      const fw = m.video && m.video.mono ? 704 : 384;
+      const scale = this.renderer && this.renderer.viewport.w ? fw / (this.renderer.viewport.w / (this.renderer.dpr || 1)) : 1;
       this.rest.x += (e.movementX || 0) * scale;
       this.rest.y += (e.movementY || 0) * scale;
       const dx = Math.trunc(this.rest.x), dy = Math.trunc(this.rest.y);
@@ -183,9 +184,15 @@ export class Input {
       m.moveMouse(dx, dy, this.mouseButtons);
       return;
     }
-    // over the picture: its place in low resolution's 320 x 200 (the border left out)
+    // over the picture: its place in low resolution's 320 x 200 (the border left out), or in
+    // high resolution's 640 x 400 on the monochrome monitor
     const p = this.renderer.toPicture(e.clientX, e.clientY);
     if (!p.inside && !this.mouseButtons) return;
+    if (m.video && m.video.mono) {
+      const x = Math.round(p.x * 704 - 32), y = Math.round(p.y * 528 - 64);
+      m.setMouse(Math.max(0, Math.min(639, x)), Math.max(0, Math.min(399, y)), this.mouseButtons);
+      return;
+    }
     const x = Math.round(p.x * 384 - 32), y = Math.round(p.y * 276 - 29);
     m.setMouse(Math.max(0, Math.min(319, x)), Math.max(0, Math.min(199, y)), this.mouseButtons);
   }

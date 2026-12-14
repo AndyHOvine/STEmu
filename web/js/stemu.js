@@ -19,6 +19,7 @@ export const DEFAULTS = {
   memory: 0, // KB: 512, 1024, 2048 or 4096; 0 for the model's own
   blitter: null, // true or false; null for the model's own
   hz: 50, // 50 (PAL) or 60 (NTSC)
+  monitor: 'colour', // 'colour' (SC1224: low and medium resolution) or 'mono' (SM124: high resolution, 71 Hz)
   media: {},
   joystick: { keys: DEFAULT_JOY_KEYS, keysOnly: false },
   touchKeys: {}, // keys the touch controls also press: { up, down, left, right, fire1 }
@@ -37,7 +38,7 @@ export const DEFAULTS = {
   urlParams: true,
 };
 
-const PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'volume', 'muted', 'joyKeys', 'model', 'memory', 'blitter', 'hz', 'mouse', 'tos', 'fastDisk'];
+const PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'volume', 'muted', 'joyKeys', 'model', 'memory', 'blitter', 'hz', 'monitor', 'mouse', 'tos', 'fastDisk'];
 const SHARED_PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'volume', 'muted'];
 const SHARED_PREFS_KEY = 'stemu:shared';
 const DISK_PREFIX = 'stemu:disk:';
@@ -128,6 +129,7 @@ function urlOptions() {
   if (p.has('model')) o.model = p.get('model');
   if (p.has('memory')) o.memory = Number(p.get('memory')) || 0;
   if (p.has('hz')) o.hz = Number(p.get('hz')) === 60 ? 60 : 50;
+  if (p.has('monitor')) o.monitor = p.get('monitor') === 'mono' ? 'mono' : 'colour';
   if (p.has('blitter')) o.blitter = flag(p.get('blitter'));
   if (p.has('mouse')) o.mouse = p.get('mouse');
   if (p.has('tos')) o.tos = ['', 'none', '0'].includes(p.get('tos')) ? '' : p.get('tos') === 'emutos' ? 'emutos.img' : p.get('tos');
@@ -175,6 +177,7 @@ export class STEmu {
     this.memory = Number(this.pref('memory', opts.memory)) || 0;
     this.blitterChoice = this.pref('blitter', opts.blitter) ?? null;
     this.hz = Number(this.pref('hz', opts.hz)) === 60 ? 60 : 50;
+    this.monitor = this.pref('monitor', opts.monitor) === 'mono' ? 'mono' : 'colour';
     this.tosImage = null;
     // the TOS: 'none' (STEmu's own ROM), 'emutos', 'config' (the config's own file) or 'own'
     // (one the player picked, kept in this browser)
@@ -480,7 +483,7 @@ export class STEmu {
   }
 
   machineOptions() {
-    return { model: this.modelChoice, memory: this.memory, blitter: this.blitterChoice, hz: this.hz, tos: this.tosImage, drives: this.opts.drives, fastDisk: this.fastDisk };
+    return { model: this.modelChoice, memory: this.memory, blitter: this.blitterChoice, hz: this.hz, monitor: this.monitor, tos: this.tosImage, drives: this.opts.drives, fastDisk: this.fastDisk };
   }
 
   // the files the program writes, and the disks written to, kept for saveDisk
@@ -517,14 +520,15 @@ export class STEmu {
   }
 
   // the model, its memory, the blitter or the frequency changed: the machine switched on again
-  setMachine({ model, memory, blitter, hz } = {}) {
+  setMachine({ model, memory, blitter, hz, monitor } = {}) {
     if (model !== undefined && MODELS[model]) { this.modelChoice = model; this.savePref('model', model === this.opts.model ? undefined : model); }
     if (memory !== undefined) { this.memory = Number(memory) || 0; this.savePref('memory', this.memory === (this.opts.memory || 0) ? undefined : this.memory); }
     if (blitter !== undefined) { this.blitterChoice = blitter === null ? null : !!blitter; this.savePref('blitter', this.blitterChoice === (this.opts.blitter ?? null) ? undefined : this.blitterChoice); }
     if (hz !== undefined) { this.hz = Number(hz) === 60 ? 60 : 50; this.savePref('hz', this.hz === this.opts.hz ? undefined : this.hz); }
+    if (monitor !== undefined) { this.monitor = monitor === 'mono' ? 'mono' : 'colour'; this.savePref('monitor', this.monitor === (this.opts.monitor === 'mono' ? 'mono' : 'colour') ? undefined : this.monitor); }
     this.boot();
     const m = this.machine;
-    this.ui.message(`${m.spec.name}, ${m.memoryKb >= 1024 ? m.memoryKb / 1024 + ' MB' : m.memoryKb + 'K'}${m.hasBlitter ? ', blitter' : ''}, ${m.hzChoice} Hz`, 1800);
+    this.ui.message(`${m.spec.name}, ${m.memoryKb >= 1024 ? m.memoryKb / 1024 + ' MB' : m.memoryKb + 'K'}${m.hasBlitter ? ', blitter' : ''}, ${m.monitor === 'mono' ? 'monochrome monitor' : m.hzChoice + ' Hz'}`, 1800);
   }
 
   // ---------------------------------------------------------------- the drive in the browser
@@ -687,7 +691,7 @@ export class STEmu {
 
   restoreState(state) {
     this.saveDisk();
-    const m = this.freshMachine({ ...this.machineOptions(), model: state.model, memory: state.memoryKb, blitter: state.hasBlitter, hz: state.hzChoice });
+    const m = this.freshMachine({ ...this.machineOptions(), model: state.model, memory: state.memoryKb, blitter: state.hasBlitter, hz: state.hzChoice, monitor: state.monitor || 'colour' });
     // (a state that won't go in: the program started again, not left half-loaded)
     try { m.loadState(state); } catch (e) { this.boot(); throw e; }
     this.machine = m;

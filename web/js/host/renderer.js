@@ -2,9 +2,10 @@
 // HEWCO). GPL v2 or later, see LICENSE.
 //
 // The frame is the ST's picture with its border: 384 x 276 in low resolution, 768 x 276 in
-// medium (each line of either is one of the monitor's lines). It is shown as a television or
-// the SC1224 monitor would: 4:3 for the whole frame, or with square pixels (each pixel of low
-// resolution as wide as it is high), scaled by a whole number when integerScale is on and it
+// medium (each line of either is one of the monitor's lines), 704 x 528 in high resolution on
+// the monochrome monitor. It is shown as a television or the SC1224 monitor would: 4:3 for the
+// whole frame, or with square pixels (each pixel of low resolution as wide as it is high; high
+// resolution's are square either way), scaled by a whole number when integerScale is on and it
 // fits. Scanlines darken the gaps between the monitor's lines, as on a CRT. WebGL does the
 // drawing, with a plain 2D canvas (without the scanlines) when WebGL is not there.
 
@@ -103,14 +104,15 @@ export class Renderer {
   }
 
   // the picture's size on the screen: the biggest that fits, 4:3 or square pixels
-  layout(fw, fh) {
+  layout(fw, fh, mono = false) {
     const cw = this.canvas.width, ch = this.canvas.height;
+    // (by low resolution's pixels: medium's frame is twice as wide for the same picture; the
+    // monochrome monitor's pixels are square)
+    const bw = mono ? fw : fw > 400 ? fw / 2 : fw;
     // the monitor's shape: 4:3, or square pixels (medium resolution's are half as wide)
-    const ratio = this.aspect === 'square' ? (fw > 400 ? fw / 2 : fw) / fh : 4 / 3;
+    const ratio = this.aspect === 'square' ? bw / fh : 4 / 3;
     let w = Math.min(cw, ch * ratio), h = w / ratio;
     if (this.integerScale) {
-      // (by low resolution's pixels: medium's frame is twice as wide for the same picture)
-      const bw = fw > 400 ? fw / 2 : fw;
       const k = Math.floor(Math.min(cw / bw, ch / (bw / ratio)));
       if (k >= 1) { w = bw * k; h = w / ratio; if (this.aspect === 'square') h = fh * k; }
     }
@@ -144,7 +146,7 @@ export class Renderer {
   // video: the machine's video (fb, width, height)
   draw(video) {
     const fw = video.width, fh = video.height;
-    if (this.dirty || fw !== this.frameW || fh !== this.frameH) { this.layout(fw, fh); this.dirty = false; }
+    if (this.dirty || fw !== this.frameW || fh !== this.frameH) { this.layout(fw, fh, !!video.mono); this.dirty = false; }
     if (this.gl) this.drawGl(video.fb, fw, fh); else this.draw2d(video.fb, fw, fh);
   }
 

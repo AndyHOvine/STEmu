@@ -102,7 +102,8 @@ vbl:	addq.l	#1,_frclock.w
 	lsr.w	#8,d0
 	move.b	d0,0xffff8201.w
 	clr.l	screenpt.w
-3:	move.w	nvbls.w,d7
+3:	NATIVE	0x24		| the console's cursor blinks
+	move.w	nvbls.w,d7
 	beq.s	5f
 	subq.w	#1,d7
 	movea.l	_vblqueue.w,a0

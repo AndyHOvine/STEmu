@@ -230,6 +230,11 @@ try {
   for (let i = 0; i < 20 && again < 30; i++) { await sleep(200); again = await p.eval(peek('stemu', 'peekWord', COUNT)); }
   check('the program runs again on the STE', again >= 30, String(again));
   check('60 Hz from the settings', await p.eval('(window.stemu.setMachine({ hz: 60 }), window.stemu.machine.video.hz)') === 60);
+  await p.eval('window.stemu.setMachine({ monitor: "mono" })');
+  await sleep(600);
+  check('the monochrome monitor from the settings: 71 Hz, the 704 x 528 frame on the canvas', await p.eval('[window.stemu.machine.monitor, window.stemu.machine.video.frameHz, window.stemu.renderer.frameW, window.stemu.renderer.frameH].join()') === 'mono,71,704,528',
+    await p.eval('[window.stemu.machine.monitor, window.stemu.machine.video.frameHz, window.stemu.renderer.frameW, window.stemu.renderer.frameH].join()'));
+  await p.eval('window.stemu.setMachine({ monitor: "colour" })');
   check('no script errors on the page', !p.errors.length, JSON.stringify(p.errors).slice(0, 500));
 
   // ---- EmuTOS chosen in the settings (when web/roms/emutos.img is there): the program goes

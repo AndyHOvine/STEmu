@@ -26,12 +26,22 @@
 // or at the end of line 262 (the bottom: the picture goes on to line 310); this is right to the
 // line, not to the cycle, which is enough for programs that switch in the usual places.
 //
+// High resolution (the SM124 monochrome monitor's 640 x 400): with the Shifter in resolution 2
+// the GLUE makes the monochrome monitor's frame, 501 lines of 224 cycles (71.5 Hz, a line every
+// 28 us), the picture on lines 34 to 433, DE for the first 160 cycles of a line (80 bytes).
+// Its pixels are black and white: a 1 is black when bit 0 of colour 0 is set (TOS's black on
+// white), white when it is clear. Its frame (fb) is 704 x 528, the picture in a black border of
+// 32 pixels either side and 64 above and below (4:3, square pixels). These timings are the
+// ones Hatari uses, unchecked here against a real ST. (A program that sets resolution 2 on a
+// colour monitor gets the monochrome frame too: a real colour monitor would lose its sync.)
+//
 // The STE's: the screen's low byte ($FF820D, any even address), the video counter written
 // ($FF8205/07/09), the line offset ($FF820F, words skipped at each line's end), the pixel
 // scroll ($FF8265, with the extra 4 words fetched each line; $FF8264 without), and 4 bits a gun
 // in the palette (the low bit of each kept in bit 3, 7, 11).
 
 export const FB_LINES = 276;
+const MONO_W = 704, MONO_H = 528, MONO_FIRST = -30;
 const FIRST_FB_LINE_50 = 34;
 const FIRST_FB_LINE_60 = 5;
 const BORDER = 32; // low-resolution pixels of border either side
@@ -39,6 +49,7 @@ const BORDER = 32; // low-resolution pixels of border either side
 export const TIMING = {
   50: { lineCycles: 512, lines: 313, deStart: 56, deEnd: 376, first: 63, last: 263 },
   60: { lineCycles: 508, lines: 263, deStart: 52, deEnd: 372, first: 34, last: 234 },
+  71: { lineCycles: 224, lines: 501, deStart: 0, deEnd: 160, first: 34, last: 434 },
 };
 const TIMERB_DELAY = 28;
 const VBL_CYCLE = 64;
@@ -49,7 +60,7 @@ export class Video {
   // GLUE's signals
   constructor(machine) {
     this.m = machine;
-    this.fb = new Uint32Array(768 * FB_LINES);
+    this.fb = new Uint32Array(MONO_W * MONO_H);
     this.pal = new Uint16Array(16);
     this.rgba = new Uint32Array(16);
     this.pixels = new Uint8Array(640 + 64); // a line's colour numbers
@@ -77,14 +88,20 @@ export class Video {
     this.beginLine(now);
   }
 
-  get hz() { return this.sync & 2 ? 50 : 60; }
+  // the frame's rate: 50 or 60 Hz from the sync mode, 71 (the monochrome monitor's) in high
+  // resolution
+  get hz() { return (this.res & 3) === 2 ? 71 : this.sync & 2 ? 50 : 60; }
 
   startFrame() {
     this.frameHz = this.hz;
     this.frameTiming = TIMING[this.frameHz];
     this.vcount = this.base;
-    this.width = this.res === 1 ? 768 : 384;
-    this.fbFirst = this.frameHz === 50 ? FIRST_FB_LINE_50 : FIRST_FB_LINE_60;
+    this.mono = this.frameHz === 71;
+    this.width = this.mono ? MONO_W : this.res === 1 ? 768 : 384;
+    this.height = this.mono ? MONO_H : FB_LINES;
+    this.fbFirst = this.mono ? MONO_FIRST : this.frameHz === 50 ? FIRST_FB_LINE_50 : FIRST_FB_LINE_60;
+    // (the monochrome frame's top rows come before its line 0: black)
+    if (this.mono) this.fb.fill(0xff000000, 0, -MONO_FIRST * MONO_W);
     this.displayLines = 0;
     this.topOpen = false;
     this.bottomOpen = false;
@@ -143,7 +160,7 @@ export class Video {
       this.vde = false;
     } else if (this.vde && this.frameHz === 50 && next === 263) {
       this.bottomOpen = true; // (60 Hz at the end of line 262: the picture goes on)
-    } else if (this.vde && next === BOTTOM_OPEN_END) {
+    } else if (this.vde && !this.mono && next === BOTTOM_OPEN_END) {
       this.vde = false;
     }
     if (next >= this.frameTiming.lines) {
@@ -161,7 +178,8 @@ export class Video {
   // ---------------------------------------------------------------- drawing
   drawLine() {
     const row = this.line - this.fbFirst;
-    const show = row >= 0 && row < FB_LINES;
+    const show = row >= 0 && row < this.height;
+    if (this.mono) { this.drawMono(row, show); return; }
     if (!this.vde) {
       if (show) this.fb.fill(this.rgba[0], row * this.width, (row + 1) * this.width);
       return;
@@ -222,11 +240,40 @@ export class Video {
     this.vcount = (this.vcount + 160 + extra + (ste ? this.lineOffset * 2 : 0)) & 0x3ffffe;
   }
 
+  // a line of the monochrome monitor's frame
+  drawMono(row, show) {
+    const out = this.fb, w = this.width, o = row * w;
+    if (!this.vde) {
+      if (show) out.fill(0xff000000, o, o + w);
+      return;
+    }
+    this.displayLines++;
+    const m = this.m, ste = m.ste;
+    if (show) {
+      const mem = m.mem, mask = m.ramMask;
+      const white = 0xffffffff, black = 0xff000000;
+      const one = this.pal[0] & 1 ? black : white, zero = this.pal[0] & 1 ? white : black;
+      const scroll = ste ? this.hscroll : 0;
+      const a0 = this.vcount;
+      out.fill(black, o, o + 32);
+      for (let g = 0; g < 41; g++) {
+        const a = (a0 + g * 2) & mask;
+        const word = (mem[a] << 8) | mem[a + 1];
+        for (let b = 0; b < 16; b++) {
+          const x = g * 16 + b - scroll;
+          if (x >= 0 && x < 640) out[o + 32 + x] = (word >> (15 - b)) & 1 ? one : zero;
+        }
+      }
+      out.fill(black, o + 32 + 640, o + w);
+    }
+    this.vcount = (this.vcount + 80 + (ste ? this.lineOffset * 2 + (this.hscroll ? 2 : 0) : 0)) & 0x3ffffe;
+  }
+
   // the video counter now: during a line of the picture, where its words have been read to
   counterNow(now) {
     if (this.vde && !this.lineDrawn) {
       const c = now - this.lineStart - this.deStart;
-      if (c > 0) return (this.vcount + Math.min(160, (c >> 2) * 2)) & 0x3ffffe;
+      if (c > 0) return (this.vcount + Math.min(this.mono ? 80 : 160, (c >> 2) * 2)) & 0x3ffffe;
     }
     return this.vcount;
   }
@@ -296,7 +343,7 @@ export class Video {
     return {
       base: this.base, vcount: this.vcount, sync: this.sync, res: this.res, lineOffset: this.lineOffset, hscroll: this.hscroll,
       hscrollNoFetch: this.hscrollNoFetch, pal: Array.from(this.pal), line: this.line, lineStart: this.lineStart, frames: this.frames,
-      vde: this.vde, width: this.width, frameHz: this.frameHz, fbFirst: this.fbFirst, lineDrawn: this.lineDrawn,
+      vde: this.vde, width: this.width, height: this.height, mono: this.mono, frameHz: this.frameHz, fbFirst: this.fbFirst, lineDrawn: this.lineDrawn,
       timerBDone: this.timerBDone, vblDone: this.vblDone, lineCycles: this.lineCycles, deStart: this.deStart, deEnd: this.deEnd,
       topOpen: this.topOpen, bottomOpen: this.bottomOpen, displayLines: this.displayLines, fb: this.fb.slice(),
     };
@@ -306,7 +353,8 @@ export class Video {
     const { pal, fb, ...rest } = s;
     Object.assign(this, rest);
     pal.forEach((v, i) => this.setColour(i, v));
-    this.fb.set(fb);
+    this.fb.set(fb.subarray(0, Math.min(fb.length, this.fb.length)));
+    if (this.height === undefined) this.height = FB_LINES;
     this.frameTiming = TIMING[this.frameHz];
     this.next = this.nextEvent();
   }

@@ -197,7 +197,9 @@ export class NoTos {
     const v = m.video;
     v.base = screen;
     v.vcount = screen;
-    v.res = 0;
+    v.res = m.monitor === 'mono' ? 2 : 0;
+    W(0x44a, v.res); W(0x44c, v.res); // (defshiftmd, sshiftmd)
+    this.lineA();
     TOS_PALETTE.forEach((c2, i) => v.setColour(i, c2));
     // the CPU waiting in the ROM, as TOS's desktop would be
     cpu.setSuper(1);
@@ -307,6 +309,11 @@ export class NoTos {
     m.exited = false;
     m.exitCheck = null;
     this.snapshot = this.takeSnapshot();
+    // the cursor as the desktop leaves it: on for a .TOS or .TTP program, off for a .PRG
+    this.vt.drawn = null;
+    this.vt.count = 0;
+    this.vt.cursor = /\.(tos|ttp)$/i.test(name);
+    this.vt.showCursor();
     return this.program;
   }
 
@@ -401,6 +408,7 @@ export class NoTos {
       case 0x20: return this.aciaPacket();
       case 0x21: return this.keyWait();
       case 0x23: this.dosoundTick(); return 'next';
+      case 0x24: this.vt.tick(); return 'next';
       case 0x25: {
         // the boot sector is done: the AUTO folder's programs, or the ROM's wait
         const m = this.m;
@@ -1017,7 +1025,7 @@ export class NoTos {
         return (this.seed >>> 8) & 0xffffff;
       }
       case 18: return 0;
-      case 21: return 0;
+      case 21: return this.vt.conf(w(2), w(4));
       case 22: {
         const tv = l(2);
         const d = new Date(1980 + (tv >>> 25), ((tv >> 21) & 15) - 1, (tv >> 16) & 31, (tv >> 11) & 31, (tv >> 5) & 63, (tv & 31) * 2);
