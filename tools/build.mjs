@@ -5,10 +5,12 @@
 //   node tools/build.mjs game.prg title="My Game"  one program, disk or ZIP of a game, started at once
 //   node tools/build.mjs game.st model=ste         the machine to run it on
 //   node tools/build.mjs game.zip --name mygame    the package's name
+//   node tools/build.mjs game.st tos=emutos        booted with EmuTOS
 //
 // Only Node's own modules are used. STEmu needs no TOS (it has its own small ROM), so a
 // package is the page, its scripts and the game; web/roms/ is left out (a TOS ROM is Atari's,
-// not ours to hand out).
+// not ours to hand out), except EmuTOS when the game boots with it (tos: 'emutos.img', or
+// tos=emutos here): it is free software (GPL), so it goes in, with where its source is.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -33,7 +35,7 @@ if (gameFile && !fs.existsSync(gameFile)) {
   console.error(`File not found: ${gameFile}`);
   process.exit(1);
 }
-const SETTINGS = ['model', 'memory', 'hz', 'blitter', 'title', 'minimal', 'touch', 'aspect', 'scanlines', 'mouse', 'run', 'args'];
+const SETTINGS = ['model', 'memory', 'hz', 'blitter', 'title', 'minimal', 'touch', 'aspect', 'scanlines', 'mouse', 'run', 'args', 'tos'];
 const unknown = Object.keys(settings).filter((k) => !SETTINGS.includes(k));
 if (unknown.length) {
   console.error(`Unknown setting: ${unknown.join(', ')}. Settings are: ${SETTINGS.join(', ')}.`);
@@ -54,6 +56,10 @@ if (settings.hz && !['50', '60'].includes(settings.hz)) {
 }
 if (settings.aspect && !['4:3', 'square'].includes(settings.aspect)) {
   console.error(`Unknown aspect: ${settings.aspect}. Use 4:3 or square.`);
+  process.exit(1);
+}
+if (settings.tos && !['emutos', 'none'].includes(settings.tos)) {
+  console.error(`Unknown tos: ${settings.tos}. Use emutos or none (Atari's own TOS can't go into a package).`);
   process.exit(1);
 }
 if (settings.mouse && !['capture', 'absolute', 'off'].includes(settings.mouse)) {
@@ -80,6 +86,7 @@ function gameConfig() {
   if (settings.hz) game.hz = Number(settings.hz);
   if (settings.blitter !== undefined) game.blitter = flag(settings.blitter);
   if (settings.mouse) game.mouse = settings.mouse;
+  if (settings.tos) game.tos = settings.tos === 'emutos' ? 'emutos.img' : '';
   if (settings.title || settings.minimal !== undefined || settings.touch !== undefined) {
     game.ui = {};
     if (settings.title) game.ui.title = settings.title;
@@ -102,14 +109,14 @@ const zipFile = path.join(distRoot, `${name}-itch.zip`);
 
 const EXCLUDE = [/^games[\\/]\.gitkeep$/, /\.map$/, /^roms[\\/]/];
 
-function walk(dir, base = dir) {
+function walk(dir, base = dir, exclude = EXCLUDE) {
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walk(full, base));
+    if (entry.isDirectory()) out.push(...walk(full, base, exclude));
     else {
       const rel = path.relative(base, full);
-      if (!EXCLUDE.some((re) => re.test(rel))) out.push(rel);
+      if (!exclude.some((re) => re.test(rel))) out.push(rel);
     }
   }
   return out;
@@ -138,12 +145,28 @@ if (gameFile) {
   }
 }
 
-if (base.tos) console.warn(`Warning: web/config.js names a TOS (${base.tos}); the package has no roms/ folder, so it runs with STEmu's own ROM.`);
-
 // the program in the package: an ST program or disk, or a ZIP with one in it
 const { expand, pickProgram } = await import('../web/js/emu/media.js');
 const game = gameConfig();
 const config = { ...base, ...game, media: { ...(base.media || {}), ...(game.media || {}) } };
+
+// EmuTOS goes in when the game boots with it; another TOS doesn't (it is Atari's)
+if (config.tos === 'emutos.img') {
+  const rom = path.join(src, 'roms', 'emutos.img');
+  if (!fs.existsSync(rom)) {
+    console.error('The game boots with EmuTOS, but web/roms/emutos.img is not there: web/roms/README.md says where it comes from.');
+    process.exit(1);
+  }
+  fs.mkdirSync(path.join(outDir, 'roms'), { recursive: true });
+  fs.copyFileSync(rom, path.join(outDir, 'roms', 'emutos.img'));
+  fs.writeFileSync(path.join(outDir, 'roms', 'EMUTOS.txt'),
+    'emutos.img is EmuTOS (https://emutos.sourceforge.io/), a free TOS for the Atari ST and its\n' +
+    'successors by the EmuTOS team, under the GNU General Public License, version 2 or later.\n' +
+    'Its source code is at https://github.com/emutos/emutos and, for each release, at\n' +
+    'https://sourceforge.net/projects/emutos/files/emutos/ .\n');
+} else if (config.tos) {
+  console.warn(`Warning: the config names a TOS (${config.tos}); the package has no roms/ folder for it (Atari's TOS is not ours to hand out), so it runs with STEmu's own ROM.`);
+}
 const fileUrl = config.media && (config.media.file || config.media.rom);
 let about = 'no program (players load their own)';
 if (fileUrl) {
@@ -159,7 +182,7 @@ if (fileUrl) {
     process.exit(1);
   }
   const model = MODELS[config.model || 'st'] || '520ST';
-  about = `${prog}${items.length > 1 ? ` (and ${items.length - 1} more file${items.length > 2 ? 's' : ''} on the drive)` : ''}, on ${/^[AEIOUS]/.test(model) ? 'an' : 'a'} ${model} at ${config.hz || 50} Hz`;
+  about = `${prog}${items.length > 1 ? ` (and ${items.length - 1} more file${items.length > 2 ? 's' : ''} on the drive)` : ''}, on ${/^[AEIOUS]/.test(model) ? 'an' : 'a'} ${model} at ${config.hz || 50} Hz${config.tos === 'emutos.img' ? ', booting EmuTOS' : ''}`;
 }
 
 {
@@ -175,7 +198,7 @@ if (fileUrl) {
 }
 
 // ---------------------------------------------------------------- the ZIP
-const files = walk(outDir).sort();
+const files = walk(outDir, outDir, []).sort();
 
 const CRC = new Int32Array(256).map((_, n) => {
   let c = n;
