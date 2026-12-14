@@ -151,6 +151,8 @@ export class Video {
       this.vde = false;
       this.frames++;
       this.frameCompleted = 1;
+      // the frame just ended, for tools: its lines of picture and the borders opened
+      this.lastFrame = { hz: this.frameHz, displayLines: this.displayLines, topOpen: this.topOpen, bottomOpen: this.bottomOpen };
       this.startFrame();
     } else this.line = next;
     this.beginLine(at);

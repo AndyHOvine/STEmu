@@ -1,0 +1,17 @@
+// npm test: the machine's API with its 68000 test programs (api.mjs), and the SingleStepTests
+// 68000 suite when it has been fetched (cpu-tests.mjs; fetch-cpu-tests.mjs gets it).
+// `npm test -- --quick` runs 200 of each CPU file's tests. GPL v2 or later, see LICENSE.
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const quick = process.argv.includes('--quick');
+const tests = [['api.mjs'], ['cpu-tests.mjs', '--show', '0', ...(quick ? ['--quick'] : [])]];
+let failed = 0;
+for (const [t, ...args] of tests) {
+  const file = fileURLToPath(new URL(t, import.meta.url));
+  console.log(`\n=== ${t}`);
+  const r = spawnSync(process.execPath, [file, ...args], { stdio: 'inherit' });
+  if (r.status !== 0) failed++;
+}
+console.log(failed ? `\n${failed} test file(s) failed` : '\nall tests passed');
+process.exit(failed ? 1 : 0);

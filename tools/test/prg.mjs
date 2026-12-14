@@ -1,31 +1,34 @@
-// Makes the test programs: 68000 assembler (tools/test/programs/*.s) into GEMDOS .PRG files
-// with their relocation tables, through the GNU assembler and linker for the 68000
-// (m68k-linux-gnu-as and -ld, from binutils). The .PRG files are kept in the project, so the
-// tests run without binutils; this remakes them when it is there. GPL v2 or later, see LICENSE.
-//
-//   node tools/test/prg.mjs            every program whose .s is newer than its .prg
-//   node tools/test/prg.mjs --all      all of them
+// Makes the test programs: 68000 assembler (in the tests' own text) into GEMDOS .PRG files with
+// their relocation tables, or into boot sectors, through the GNU assembler and linker for the
+// 68000 (m68k-linux-gnu-as and -ld, from binutils). Each result is kept in
+// tools/test/programs/ (named by its source's hash), so the tests run without binutils once
+// they have been made. GPL v2 or later, see LICENSE.
 //
 // The programs are linked from 0 with text, data and BSS one after another, and every 32-bit
 // absolute address the linker filled in (an R_68K_32 relocation) goes into the .PRG's table.
-// A file assembled as a boot sector (its name starting "boot") is made into 512 bytes instead,
-// with the checksum word that makes its words add up to $1234.
+// A boot sector is the text's first 510 bytes and the checksum word that makes its 256 words
+// add up to $1234. The labels' offsets (from the text's start) come with each.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const DIR = path.join(here, 'programs');
+const CACHE = path.join(here, 'programs');
 const PREFIX = process.env.M68K_PREFIX || 'm68k-linux-gnu-';
-
-export function haveBinutils() {
-  try { execFileSync(PREFIX + 'as', ['--version'], { stdio: 'ignore' }); return true; } catch { return false; }
-}
-
 const SCRIPT = 'SECTIONS { . = 0; .text : { *(.text) } .data : { *(.data) } .bss : { *(.bss) *(COMMON) } }\n';
+export const used = new Set(); // the cache files the tests asked for
+
+let have = null;
+export function haveBinutils() {
+  if (have === null) {
+    try { execFileSync(PREFIX + 'as', ['--version'], { stdio: 'ignore' }); have = true; } catch { have = false; }
+  }
+  return have;
+}
 
 // the ELF's sections by name: { addr, offset, size, type, data }
 function sections(elf) {
@@ -47,14 +50,19 @@ function sections(elf) {
   return out;
 }
 
-// a .s file into a .PRG (or a 512-byte boot sector)
-export function assemble(src) {
+function assemble(src, boot) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stemu-prg-'));
   try {
-    const obj = path.join(tmp, 'p.o'), elf = path.join(tmp, 'p.elf'), ld = path.join(tmp, 'p.ld');
+    const s0 = path.join(tmp, 'p.s'), obj = path.join(tmp, 'p.o'), elf = path.join(tmp, 'p.elf'), ld = path.join(tmp, 'p.ld');
+    fs.writeFileSync(s0, src + '\n');
     fs.writeFileSync(ld, SCRIPT);
-    execFileSync(PREFIX + 'as', ['-m68000', '--register-prefix-optional', '-o', obj, src], { stdio: ['ignore', 'inherit', 'inherit'] });
-    execFileSync(PREFIX + 'ld', ['-T', ld, '-q', '-o', elf, obj], { stdio: ['ignore', 'inherit', 'inherit'] });
+    execFileSync(PREFIX + 'as', ['-m68000', '--register-prefix-optional', '-o', obj, s0], { stdio: ['ignore', 'inherit', 'inherit'] });
+    execFileSync(PREFIX + 'ld', ['-T', ld, '-q', '--no-warn-rwx-segments', '-o', elf, obj], { stdio: ['ignore', 'inherit', 'inherit'] });
+    const syms = {};
+    for (const line of execFileSync(PREFIX + 'nm', [elf]).toString().split('\n')) {
+      const mm = line.match(/^([0-9a-f]+) [a-zA-Z] (\w+)$/);
+      if (mm) syms[mm[2]] = parseInt(mm[1], 16);
+    }
     const s = sections(new Uint8Array(fs.readFileSync(elf)));
     const text = s['.text']?.data || new Uint8Array(0);
     const dataSec = s['.data'];
@@ -62,15 +70,15 @@ export function assemble(src) {
     const textLen = dataSec && dataSec.size ? dataSec.addr : text.length;
     const body = new Uint8Array(textLen + (dataSec ? dataSec.size : 0));
     body.set(text, 0);
-    if (dataSec) body.set(dataSec.data, dataSec.addr);
-    if (path.basename(src).startsWith('boot')) {
+    if (dataSec && dataSec.size) body.set(dataSec.data, dataSec.addr);
+    if (boot) {
       const sector = new Uint8Array(512);
       sector.set(body.subarray(0, 510));
       let sum = 0;
       for (let i = 0; i < 510; i += 2) sum = (sum + ((sector[i] << 8) | sector[i + 1])) & 0xffff;
       const fix = (0x1234 - sum) & 0xffff;
       sector[510] = fix >> 8; sector[511] = fix & 0xff;
-      return sector;
+      return { bytes: sector, syms };
     }
     const fixups = [];
     for (const name of ['.rela.text', '.rela.data']) {
@@ -98,27 +106,29 @@ export function assemble(src) {
     dv.setUint32(10, bss ? bss.size : 0);
     const out = new Uint8Array(28 + body.length + rel.length);
     out.set(head, 0); out.set(body, 28); out.set(rel, 28 + body.length);
-    return out;
+    return { bytes: out, syms };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 
-// remakes the programs whose source is newer (or all)
-export function buildAll(all = false) {
-  const made = [];
-  for (const f of fs.readdirSync(DIR).filter((n) => n.endsWith('.s'))) {
-    const src = path.join(DIR, f);
-    const out = path.join(DIR, f.replace(/\.s$/, f.startsWith('boot') ? '.bin' : '.prg'));
-    if (!all && fs.existsSync(out) && fs.statSync(out).mtimeMs >= fs.statSync(src).mtimeMs) continue;
-    fs.writeFileSync(out, assemble(src));
-    made.push(path.basename(out));
+// a program from its source: { bytes, syms } (syms: each label's offset from the text's start)
+export function program(src, { boot = false } = {}) {
+  const key = crypto.createHash('sha1').update((boot ? 'boot\n' : 'prg\n') + src).digest('hex').slice(0, 16);
+  const file = path.join(CACHE, key + '.json');
+  used.add(key + '.json');
+  if (fs.existsSync(file)) {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { bytes: new Uint8Array(Buffer.from(j.bytes, 'base64')), syms: j.syms };
   }
-  return made;
+  if (!haveBinutils()) throw new Error(`a test program isn't made yet and ${PREFIX}as isn't here to make it`);
+  const r = assemble(src, boot);
+  fs.mkdirSync(CACHE, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ bytes: Buffer.from(r.bytes).toString('base64'), syms: r.syms }) + '\n');
+  return r;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  if (!haveBinutils()) { console.log(`${PREFIX}as not found: the programs already made are used`); process.exit(0); }
-  const made = buildAll(process.argv.includes('--all'));
-  console.log(made.length ? `made ${made.join(', ')}` : 'the programs are up to date');
+// the cache's files no test used this run, removed (after a whole run of the tests)
+export function prune() {
+  for (const f of fs.readdirSync(CACHE)) if (f.endsWith('.json') && !used.has(f)) fs.rmSync(path.join(CACHE, f));
 }

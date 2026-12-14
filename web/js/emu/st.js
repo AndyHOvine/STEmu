@@ -480,7 +480,14 @@ export class AtariST {
       try { this.ioWrite8(addr, v & 0xff); } catch { } finally { this.cpu.s = s; }
     }
   }
-  pokeWord(addr, v) { this.poke(addr, v >> 8); this.poke(addr + 1, v); }
+  pokeWord(addr, v) {
+    addr &= 0xfffffe;
+    if (addr < 0xff8000) { this.poke(addr, v >> 8); this.poke(addr + 1, v); return; }
+    // the registers by word, as the CPU writes them (a palette register by bytes is another thing)
+    const s = this.cpu.s;
+    this.cpu.s = 1;
+    try { this.ioWrite16(addr, v & 0xffff); } catch { } finally { this.cpu.s = s; }
+  }
   pokeLong(addr, v) { this.pokeWord(addr, v >>> 16); this.pokeWord(addr + 2, v & 0xffff); }
 
   // ---------------------------------------------------------------- running
