@@ -10,6 +10,8 @@ export class Disk {
   constructor(data, name = '') {
     this.name = name;
     this.data = data;
+    this.writeProtect = false; // the disk's write-protect tab
+    this.dirty = false; // written since it was put in
     this.geometry();
   }
 
@@ -36,6 +38,21 @@ export class Disk {
     const o = ((track * this.sides + side) * this.spt + sector - 1) * 512;
     return o + 512 <= this.data.length ? o : -1;
   }
+
+  // the image laid out again for another number of sectors a track, sides or tracks (a format
+  // that asks for them): each sector kept where it still fits, the rest blank
+  reshape(spt, sides, tracks) {
+    const out = new Uint8Array(spt * sides * tracks * 512);
+    for (let t = 0; t < Math.min(tracks, this.tracks); t++) for (let h = 0; h < Math.min(sides, this.sides); h++) for (let s = 1; s <= Math.min(spt, this.spt); s++) {
+      const from = this.offset(t, h, s);
+      if (from >= 0) out.set(this.data.subarray(from, from + 512), ((t * sides + h) * spt + s - 1) * 512);
+    }
+    this.data = out;
+    this.spt = spt; this.sides = sides; this.tracks = tracks;
+  }
+
+  // the image's bytes to save: as an .msa if its name says so, else the raw sectors (.st)
+  bytes() { return /\.msa$/i.test(this.name) ? packMsa(this) : this.data.slice(); }
 
   // the boot sector's 256 words added up: $1234 when it is meant to be run
   bootChecksum() {

@@ -248,8 +248,10 @@ export class Sound {
   // the data ($FF8922) or mask ($FF8924) register, as the shifting has turned it by now
   mwRead(a, t) {
     const bits = Math.max(0, Math.min(16, Math.floor((t - this.mwStart) / 8)));
+    // (the mask turns round as it goes out, back as it was after 16; the data is shifted out,
+    // 0 once it has all gone: programs and EmuTOS wait for one or the other)
     const rot = (v) => (bits % 16 ? ((v << bits) | (v >>> (16 - bits))) & 0xffff : v);
-    return a === 0x22 ? rot(this.mwData) : rot(this.mwMask);
+    return a === 0x22 ? (this.mwData << bits) & 0xffff : rot(this.mwMask);
   }
 
   mwWrite(a, v, t) {

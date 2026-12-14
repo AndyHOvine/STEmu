@@ -951,7 +951,9 @@ snd:	.ds.b	1000
   b.pokeWord(0xff8924, 0x07ff);
   b.pokeWord(0xff8922, 0x4c0 | 20); // master volume: -40 dB
   b.runFrame();
-  check('Microwire: the master volume set', b.sound.master === 20 && b.peekWord(0xff8922) === (0x4c0 | 20), `${b.sound.master} ${hex(b.peekWord(0xff8922), 4)}`);
+  // (once sent, the data register has shifted out to 0 and the mask has turned back round, as
+  // programs and EmuTOS wait for)
+  check('Microwire: the master volume set', b.sound.master === 20 && b.peekWord(0xff8922) === 0 && b.peekWord(0xff8924) === 0x07ff, `${b.sound.master} ${hex(b.peekWord(0xff8922), 4)} ${hex(b.peekWord(0xff8924), 4)}`);
 }
 
 // ---------------------------------------------------------------- the blitter

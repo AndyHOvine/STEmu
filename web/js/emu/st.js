@@ -31,6 +31,8 @@ import { Sound } from './sound.js';
 import { Blitter } from './blitter.js';
 import { SCAN } from './keys.js';
 import { readDisk } from './disk.js';
+import { Fdc } from './fdc.js';
+import { Rtc } from './rtc.js';
 import { NoTos } from './tos.js';
 
 export const PAL_HZ = 8021247;
@@ -52,9 +54,10 @@ class BusError extends Error {}
 export class AtariST {
   // model: 'st' (a 520ST), '1040', 'megast', 'ste' or 'megaste'; memory: KB (512, 1024, 2048,
   // 4096; the model's own when 0); blitter: true/false (the model's when null); hz: 50 or 60
-  // (the frequency TOS starts in; PAL or NTSC); tos: a TOS ROM image (stage 2: see README),
-  // else STEmu's own; sampleRate; startTime (a Date: the clock's start)
-  constructor({ model = 'st', memory = 0, blitter = null, hz = 50, tos = null, sampleRate = 48000, startTime = null } = {}) {
+  // (the frequency TOS starts in; PAL or NTSC); tos: a TOS ROM image (EmuTOS or Atari's: it
+  // boots), else STEmu's own; sampleRate; startTime (a Date: the clock's start); drives: 1 or
+  // 2 floppy drives; fastDisk: the disks turn 20 times as fast (the default in Node)
+  constructor({ model = 'st', memory = 0, blitter = null, hz = 50, tos = null, sampleRate = 48000, startTime = null, drives = 2, fastDisk = typeof window === 'undefined' } = {}) {
     this.cpu = new Cpu68k(this);
     this.cpu.slots = true;
     this.files = new Map(); // GEMDOS's drive: upper-case name (with \ between folders) to Uint8Array
@@ -62,6 +65,9 @@ export class AtariST {
     this.onExit = null; // (code)
     this.onFileWrite = null; // (name): a file was written or deleted
     this.sampleRate = sampleRate;
+    this.driveCount = drives;
+    this.fastDisk = fastDisk;
+    this.onDiskWrite = null; // (disk, drive): a disk's image was written to
     this.configure({ model, memory, blitter, hz, tos, startTime });
   }
 
@@ -105,6 +111,11 @@ export class AtariST {
       write16: (a, v) => this.dmaWrite16(a, v),
       done: (level) => this.mfp.setInput(3, level),
     });
+    const old = this.fdc;
+    this.fdc = new Fdc(this, { drives: this.driveCount, fast: this.fastDisk });
+    this.fdc.onWrite = (n) => { if (this.onDiskWrite) this.onDiskWrite(this.fdc.drives[n].disk, n); };
+    if (old) old.drives.forEach((d, i) => { this.fdc.drives[i].disk = d.disk; });
+    this.rtc = new Rtc(this);
     this.tos = new NoTos(this);
     this.cpu.native = (op) => this.tos.native(op);
     this.cpu.iack = (level) => this.iack(level);
@@ -123,8 +134,15 @@ export class AtariST {
     this.cpu.cycles = 0;
     this.cpu.reset(false);
     this.cpu.speed = 1;
-    this.mmuConfig = this.memoryKb >= 2048 ? 0x0f : this.memoryKb === 1024 ? 0x05 : 0x04;
+    // the memory controller's banks: the chips there are (512K in bank 0 for 512K, 512K + 512K
+    // for 1 MB, 2 MB for 2 MB, 2 MB + 2 MB for 4 MB) and $FF8001 as TOS leaves it for them; a
+    // TOS booting writes its own after its size test (0 at switching on)
+    this.banks = this.memoryKb === 512 ? [0x80000, 0] : this.memoryKb === 1024 ? [0x80000, 0x80000] : this.memoryKb === 2048 ? [0x200000, 0] : [0x200000, 0x200000];
+    this.setMmu(this.tosImage ? 0 : this.memoryKb === 512 ? 0x04 : this.memoryKb === 1024 ? 0x05 : this.memoryKb === 2048 ? 0x08 : 0x0a);
     this.cacheReg = 0;
+    // the Mega STE's SCU (its VME bus's interrupt masks: kept) and SCC
+    this.scu = new Uint8Array(8);
+    this.scc = [{ ptr: 0, regs: new Uint8Array(16) }, { ptr: 0, regs: new Uint8Array(16) }];
     this.padSelect = 0xffff;
     this.pads = [0, 0];
     this.joy = [0, 0];
@@ -135,7 +153,6 @@ export class AtariST {
     this.exitCheck = null;
     this.error = null;
     this.console = '';
-    this.disk = this.disk || null;
     this.resetChips();
     this.mouseAt = null;
     // the ROM: the user's TOS (stage 2), or STEmu's own
@@ -158,8 +175,16 @@ export class AtariST {
     this.video.beginLine(now);
     this.sound.reset(now);
     this.blitter.reset();
+    this.fdc.reset(now);
     this.updateIpl();
   }
+
+  // the WD1772's INTRQ: GPIP 5 low while it is set
+  fdcIrq(on) { this.mfp.setInput(5, on ? 0 : 1); }
+
+  // the DMA's bytes: RAM as the memory controller maps it (nothing elsewhere)
+  dmaByte(a) { const p = this.mmuAddr(a & 0x3fffff); return p >= 0 ? this.mem[p] : 0xff; }
+  dmaPutByte(a, v) { const p = this.mmuAddr(a & 0x3fffff); if (p >= 0) this.mem[p] = v; }
 
   // ---------------------------------------------------------------- programs
   // a GEMDOS program (.PRG, .TOS, .TTP, .APP) into memory, started as TOS starts one: its
@@ -172,16 +197,24 @@ export class AtariST {
   // (PCEmu's name for it)
   loadExe(bytes, opts) { return this.loadPrg(bytes, opts); }
 
-  // a floppy disk image (.st or .msa) into drive A: (its files also onto GEMDOS's drive unless
-  // files: false)
-  insertDisk(bytes, { name = 'DISK.ST', files = true } = {}) {
+  // a floppy disk image (.st or .msa) into drive A: (drive: 1 for B:), as a player would put it
+  // in: with TOS running it sees the disk change. Without TOS its files also go onto GEMDOS's
+  // drive unless files: false. writeProtect: the disk's tab. The Disk is returned.
+  insertDisk(bytes, { name = 'DISK.ST', files = true, drive = 0, writeProtect = false } = {}) {
     bytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    this.disk = readDisk(bytes, name);
-    if (files) for (const [k, v] of this.disk.files()) if (!this.files.has(k)) this.files.set(k, v);
-    return this.disk;
+    const disk = readDisk(bytes, name);
+    disk.writeProtect = writeProtect;
+    this.fdc.insert(drive, disk, this.cpu.cycles);
+    if (files && !this.tos.tosRom && drive === 0) for (const [k, v] of disk.files()) if (!this.files.has(k)) this.files.set(k, v);
+    return disk;
   }
 
-  ejectDisk() { this.disk = null; }
+  ejectDisk(drive = 0) { this.fdc.insert(drive, null, this.cpu.cycles); }
+
+  // the disk in drive A: (or B:), a Disk (data: its sectors; bytes(): as an .st or .msa to save)
+  get disk() { return this.fdc ? this.fdc.drives[0].disk : null; }
+  set disk(d) { this.fdc.drives[0].disk = d; }
+  diskIn(drive = 0) { return this.fdc.drives[drive & 1].disk; }
 
   // starts the inserted disk as TOS would without its desktop: its boot sector run if it is
   // executable (the 256 words add up to $1234), then the first program in its AUTO folder.
@@ -190,7 +223,7 @@ export class AtariST {
 
   // ---------------------------------------------------------------- the CPU's bus
   read8(a) {
-    if (a < this.ramSize) {
+    if (a < this.ramLimit) {
       if (a < 0x800) {
         if (!this.cpu.s) this.cpu.busError();
         if (a < 8) return this.tos.romByte(a);
@@ -201,7 +234,7 @@ export class AtariST {
   }
 
   read16(a) {
-    if (a < this.ramSize) {
+    if (a < this.ramLimit) {
       if (a < 0x800) {
         if (!this.cpu.s) this.cpu.busError();
         if (a < 8) return (this.tos.romByte(a) << 8) | this.tos.romByte(a + 1);
@@ -213,7 +246,7 @@ export class AtariST {
   }
 
   write8(a, v) {
-    if (a < this.ramSize) {
+    if (a < this.ramLimit) {
       if (a < 0x800) { if (!this.cpu.s) this.cpu.busError(); if (a < 8) return; }
       this.mem[a] = v;
       return;
@@ -222,7 +255,7 @@ export class AtariST {
   }
 
   write16(a, v) {
-    if (a < this.ramSize) {
+    if (a < this.ramLimit) {
       if (a < 0x800) { if (!this.cpu.s) this.cpu.busError(); if (a < 8) return; }
       this.mem[a] = v >> 8;
       this.mem[a + 1] = v & 0xff;
@@ -234,7 +267,14 @@ export class AtariST {
   }
 
   readHigh8(a) {
-    if (a < 0x400000) return 0xff;
+    if (a < 0x400000) {
+      if (a < 0x800) {
+        if (!this.cpu.s) this.cpu.busError();
+        if (a < 8) return this.tos.romByte(a);
+      }
+      const p = this.mmuAddr(a);
+      return p >= 0 ? this.mem[p] : 0xff;
+    }
     const rom = this.tos.romAt(a);
     if (rom >= 0) return rom;
     if (a >= 0xfa0000 && a < 0xfc0000) return 0xff; // the cartridge port, empty
@@ -244,9 +284,52 @@ export class AtariST {
   }
 
   writeHigh8(a, v) {
-    if (a < 0x400000) return;
+    if (a < 0x400000) {
+      if (a < 0x800) { if (!this.cpu.s) this.cpu.busError(); if (a < 8) return; }
+      const p = this.mmuAddr(a);
+      if (p >= 0) this.mem[p] = v;
+      return;
+    }
     if (a >= 0xff8000) { this.ioWrite8(a, v); return; }
     this.cpu.busError();
+  }
+
+  // ---------------------------------------------------------------- the memory controller
+  // $FF8001: each bank's size as the controller addresses it (bits 3-2 bank 0, 1-0 bank 1: 128K,
+  // 512K, 2 MB). When that is the size of the chips there (as TOS leaves it), RAM is read
+  // directly (ramLimit); else (during TOS's size test) through mmuAddr, as the controller
+  // splits an address into a row and a column for the chips it thinks there are, of which the
+  // chips there use only as many bits as they have: so a bank set larger than its chips shows
+  // the same bytes at several addresses, which is what TOS's test looks for.
+  setMmu(v) {
+    this.mmuConfig = v & 0xff;
+    const size = (n) => [0x20000, 0x80000, 0x200000, 0x200000][n & 3];
+    this.bankCfg = [size(v >> 2), size(v)];
+    const [p0, p1] = this.banks;
+    const direct = this.bankCfg[0] === p0 && (p1 === 0 || this.bankCfg[1] === p1);
+    this.ramLimit = direct ? this.ramSize : 0;
+  }
+
+  // a CPU address below 4 MB as the memory controller sends it to the chips: the byte in mem,
+  // or -1 where no chips answer
+  mmuAddr(a) {
+    if (this.ramLimit) return a < this.ramSize ? a : -1;
+    const [c0, c1] = this.bankCfg;
+    let bank = 0, off = a;
+    if (off >= c0) { bank = 1; off -= c0; if (off >= c1) return -1; }
+    const chips = this.banks[bank];
+    if (!chips) return -1;
+    const cfg = bank ? c1 : c0;
+    if (cfg !== chips) {
+      // a word address split into a row and a column of 8, 9 or 10 bits (128K, 512K, 2 MB)
+      const bits = (n) => (n === 0x20000 ? 8 : n === 0x80000 ? 9 : 10);
+      const cb = bits(cfg), kb = bits(chips);
+      const w = off >> 1;
+      const col = w & ((1 << cb) - 1), row = (w >> cb) & ((1 << cb) - 1);
+      const km = (1 << kb) - 1;
+      off = ((((row & km) << kb) | (col & km)) << 1) | (off & 1);
+    }
+    return (bank ? this.banks[0] : 0) + off;
   }
 
   // the blitter's and DMA's own reads and writes (no checks, no time)
@@ -265,13 +348,26 @@ export class AtariST {
   }
 
   // ---------------------------------------------------------------- the hardware's registers
+  // a bus error where nothing answers on this model, as TOS (and EmuTOS) probe for the other
+  // Ataris' chips that way: the TT's and Falcon's video ($FF8282, $FF8400), the Falcon's monitor
+  // ($FF8006), the TT's second MFP ($FFFA81) and SCSI, the Mega ST's FPU ($FFFA40), the Mega's
+  // clock ($FFFC21) on others, the STE's DMA sound and joypads, the blitter, the Mega STE's
+  // cache and floppy density
   ioCheck(a) {
     if (!this.cpu.s) this.cpu.busError();
-    const p = a & 0xffff00;
-    if (p === 0xff8900 && !this.ste) this.cpu.busError();
-    if (p === 0xff8a00 && !this.hasBlitter) this.cpu.busError();
-    if (p === 0xff9200 && !this.ste) this.cpu.busError();
-    if (p === 0xff8e00 && !this.megaste) this.cpu.busError();
+    const p = a & 0xffff00, r = a & 0xff;
+    switch (p) {
+      case 0xff8000: if (r > 1) this.cpu.busError(); return;
+      case 0xff8200: if (r >= 0x80 || (!this.ste && r >= 0x62)) this.cpu.busError(); return;
+      case 0xff8600: if (r < 4 || r >= (this.megaste ? 0x10 : 0x0e)) this.cpu.busError(); return;
+      case 0xff8900: if (!this.ste || r >= 0x40) this.cpu.busError(); return;
+      case 0xff8a00: if (!this.hasBlitter || r >= 0x3e) this.cpu.busError(); return;
+      case 0xff9200: if (!this.ste || r >= 0x24) this.cpu.busError(); return;
+      case 0xff8c00: if (!this.megaste || r < 0x80 || r >= 0x88) this.cpu.busError(); return;
+      case 0xff8e00: if (!this.megaste || (r !== 0x21 && (r < 1 || r >= 0x10))) this.cpu.busError(); return;
+      case 0xfffa00: if (r >= 0x40) this.cpu.busError(); return;
+      case 0xfffc00: if (r >= 8 && !(this.mega && r >= 0x20 && r < 0x40)) this.cpu.busError(); return;
+    }
   }
 
   io8(a) {
@@ -281,7 +377,7 @@ export class AtariST {
     switch (p) {
       case 0xff8000: return a === 0xff8001 ? this.mmuConfig : 0xff;
       case 0xff8200: return this.video.read(a, now);
-      case 0xff8600: return 0; // (the disk's DMA and the WD1772: stage 2)
+      case 0xff8600: { const w = this.fdc.read(a & ~1, now); return a & 1 ? w & 0xff : w >> 8; }
       case 0xff8800:
         if (a & 2 || a & 1) return 0xff;
         return this.ymRead();
@@ -294,12 +390,14 @@ export class AtariST {
         return r & 1 ? this.sound.dmaRead(r, now) : 0;
       }
       case 0xff8a00: return this.blitter.read8(a);
-      case 0xff8e00: return (a & 0xff) === 0x21 ? this.cacheReg | 0xfc : 0xff;
+      case 0xff8c00: return this.sccRead(a & 0xff);
+      case 0xff8e00: return (a & 0xff) === 0x21 ? this.cacheReg | 0xfc : a & 1 ? this.scu[(a & 0xf) >> 1] : 0xff;
       case 0xff9200: { const w = this.padRead(a & ~1); return a & 1 ? w & 0xff : w >> 8; }
       case 0xfffa00:
         if (!(a & 1) || (a & 0xff) >= 0x30) return 0xff;
         return this.mfp.read((a & 0x3f) >> 1, now);
       case 0xfffc00:
+        if ((a & 0xff) >= 0x20) return a & 1 ? this.rtc.read((a & 0x1f) >> 1, now) | 0xf0 : 0xff;
         if ((a & 0xff) >= 8) break;
         this.cpu.cycles += 6; // (the ACIAs are 6800-family chips: the CPU waits for the E clock)
         return a & 1 ? 0xff : this.ikbd.read(a, now);
@@ -310,6 +408,7 @@ export class AtariST {
 
   io16(a) {
     const p = a & 0xffff00;
+    if (p === 0xff8600) { this.ioCheck(a); return this.fdc.read(a, this.cpu.cycles); }
     if (p === 0xff8a00) { this.ioCheck(a); return this.blitter.read16(a); }
     if (p === 0xff9200) { this.ioCheck(a); return this.padRead(a); }
     if (p === 0xff8900 && ((a & 0xff) === 0x22 || (a & 0xff) === 0x24)) { this.ioCheck(a); return this.sound.mwRead(a & 0xff, this.cpu.cycles); }
@@ -321,9 +420,9 @@ export class AtariST {
     const now = this.cpu.cycles;
     const p = a & 0xffff00;
     switch (p) {
-      case 0xff8000: if (a === 0xff8001) this.mmuConfig = v; return;
+      case 0xff8000: if (a === 0xff8001) this.setMmu(v); return;
       case 0xff8200: this.video.write(a, v, now); return;
-      case 0xff8600: return;
+      case 0xff8600: this.fdc.writeByte(a, v, now); this.reschedule(this.fdc.next); return;
       case 0xff8800:
         if (a & 1) return;
         if (a & 2) this.sound.writeReg(now, v); else this.sound.selectReg(v);
@@ -339,7 +438,8 @@ export class AtariST {
         return;
       }
       case 0xff8a00: this.blitTime(this.blitter.write8(a, v)); return;
-      case 0xff8e00: if ((a & 0xff) === 0x21) this.setCache(v); return;
+      case 0xff8c00: this.sccWrite(a & 0xff, v); return;
+      case 0xff8e00: if ((a & 0xff) === 0x21) this.setCache(v); else if (a & 1) this.scu[(a & 0xf) >> 1] = v; return;
       case 0xff9200: if ((a & 0xfe) === 2) this.padSelect = a & 1 ? (this.padSelect & 0xff00) | v : (v << 8) | (this.padSelect & 0xff); return;
       case 0xfffa00:
         if (!(a & 1) || (a & 0xff) >= 0x30) return;
@@ -347,6 +447,7 @@ export class AtariST {
         this.reschedule(this.mfp.next);
         return;
       case 0xfffc00:
+        if ((a & 0xff) >= 0x20) { if (a & 1) this.rtc.write((a & 0x1f) >> 1, v, now); return; }
         if ((a & 0xff) >= 8) break;
         this.cpu.cycles += 6;
         if (!(a & 1)) this.ikbd.write(a, v, now);
@@ -358,6 +459,7 @@ export class AtariST {
 
   ioWrite16(a, v) {
     const p = a & 0xffff00;
+    if (p === 0xff8600) { this.ioCheck(a); this.fdc.writeWord(a, v, this.cpu.cycles); this.reschedule(this.fdc.next); return; }
     if (p === 0xff8200 && (a & 0xff) >= 0x40 && (a & 0xff) < 0x60) { this.ioCheck(a); this.video.writeColourWord(a, v); return; }
     if (p === 0xff8a00) { this.ioCheck(a); this.blitTime(this.blitter.write16(a, v)); return; }
     if (p === 0xff9200) { this.ioCheck(a); if ((a & 0xfe) === 2) this.padSelect = v; return; }
@@ -377,6 +479,29 @@ export class AtariST {
   // a blit's time: the CPU waits for it
   blitTime(cycles) {
     if (cycles) this.cpu.cycles += cycles;
+  }
+
+  // the Mega STE's SCC (a Z85C30 for its second serial port and LAN; nothing is plugged in):
+  // its registers as a program sets them up, its transmitters always empty. $FF8C81 and
+  // $FF8C85 are the two channels' control (a register's number, then the register), $FF8C83
+  // and $FF8C87 their data.
+  sccRead(r) {
+    if (!(r & 1)) return 0xff;
+    const ch = (r >> 2) & 1, sc = this.scc[ch];
+    if (r & 2) return 0;
+    const n = sc.ptr;
+    sc.ptr = 0;
+    if (n === 0) return 0x2c; // the transmit buffer empty, DCD, CTS
+    if (n === 1) return 0x01; // all sent
+    return sc.regs[n] || 0;
+  }
+
+  sccWrite(r, v) {
+    if (!(r & 1) || r & 2) return;
+    const sc = this.scc[(r >> 2) & 1];
+    if (sc.ptr === 0) { sc.ptr = v & 7; if ((v & 0x38) === 0x08) sc.ptr |= 8; if (sc.ptr) return; }
+    sc.regs[sc.ptr] = v;
+    sc.ptr = 0;
   }
 
   // the Mega STE's $FF8E21: bit 0 16 MHz, bit 1 the cache
@@ -515,7 +640,7 @@ export class AtariST {
     const cpu = this.cpu;
     let stuck = 0;
     while (cpu.cycles < end) {
-      const stop = Math.min(end, this.video.next, this.mfp.next, this.ikbd.next, this.sound.dmaNext);
+      const stop = Math.min(end, this.video.next, this.mfp.next, this.ikbd.next, this.sound.dmaNext, this.fdc.next);
       if (stop > cpu.cycles) {
         if (cpu.run(stop)) {
           // a trap that keeps skipping its instruction uses no time
@@ -533,6 +658,7 @@ export class AtariST {
     if (now >= this.mfp.next) this.mfp.run(now);
     if (now >= this.ikbd.next) this.ikbd.run(now);
     if (now >= this.sound.dmaNext) this.sound.update(now);
+    if (now >= this.fdc.next) this.fdc.run(now);
   }
 
   // ---------------------------------------------------------------- input
@@ -629,8 +755,11 @@ export class AtariST {
       sound: this.sound.saveState(),
       blitter: this.blitter.saveState(),
       tos: this.tos.saveState(),
+      fdc: this.fdc.saveState(),
+      rtc: this.rtc.saveState(),
       files: [...this.files].map(([k, v]) => [k, v.slice()]),
       disk: this.disk ? { data: this.disk.data.slice(), name: this.disk.name } : null,
+      diskB: this.diskIn(1) ? { data: this.diskIn(1).data.slice(), name: this.diskIn(1).name } : null,
       regs: {
         mmuConfig: this.mmuConfig, cacheReg: this.cacheReg, padSelect: this.padSelect, pads: this.pads.slice(), joy: this.joy.slice(),
         vblPending: this.vblPending, hblPending: this.hblPending, exited: this.exited, exitCode: this.exitCode, error: this.error,
@@ -652,7 +781,11 @@ export class AtariST {
     this.tos.loadState(s.tos);
     this.files = new Map(s.files.map(([k, v]) => [k, v.slice()]));
     this.disk = s.disk ? readDisk(s.disk.data, s.disk.name) : null;
+    this.fdc.drives[1].disk = s.diskB ? readDisk(s.diskB.data, s.diskB.name) : null;
+    if (s.fdc) this.fdc.loadState(s.fdc);
+    if (s.rtc) this.rtc.loadState(s.rtc);
     Object.assign(this, s.regs);
+    this.setMmu(this.mmuConfig);
     this.setCache(this.cacheReg);
     this.updateIpl();
   }

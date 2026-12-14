@@ -88,7 +88,9 @@ export class NoTos {
     this.state();
     this.tosRom = true;
     this.rom = image.slice();
-    if (image.length > 0x30000) { this.romBase = 0xe00000; this.romSize = 0x40000; } else { this.romBase = 0xfc0000; this.romSize = 0x30000; }
+    // 192K (TOS 1.00-1.04, EmuTOS's 192K) at $FC0000; 256K (TOS 1.06, 1.62, 2.06, EmuTOS's
+    // 256K) and the larger EmuTOS images (512K, 1024K: emulators map them whole) at $E00000
+    if (image.length > 0x30000) { this.romBase = 0xe00000; this.romSize = Math.max(0x40000, image.length); } else { this.romBase = 0xfc0000; this.romSize = 0x30000; }
     this.m.cpu.native = null;
     this.m.cpu.reset(true);
   }
