@@ -3,7 +3,7 @@
 
 import { AtariST, MODELS } from './emu/st.js';
 import { expand, pickProgram, stName } from './emu/media.js';
-import { packMsa } from './emu/disk.js';
+import { makeDisk } from './emu/mkdisk.js';
 import { Renderer, DISPLAY_DEFAULTS } from './host/renderer.js';
 import { Audio } from './host/audio.js';
 import { Input, DEFAULT_JOY_KEYS } from './host/input.js';
@@ -11,8 +11,10 @@ import { createUi } from './host/ui.js';
 import { SaveStates } from './host/savestates.js';
 
 export const DEFAULTS = {
-  romPath: 'roms/', // where a TOS ROM is looked for (stage 2: see README)
-  tos: '', // a TOS ROM's file name in romPath (stage 2); '' for STEmu's own small ROM
+  romPath: 'roms/', // where a TOS ROM is looked for (see README and roms/README.md)
+  tos: '', // '' for STEmu's own small ROM (no TOS); 'emutos.img' (EmuTOS), or another TOS image's file name, in romPath
+  drives: 2, // floppy drives: 1 or 2
+  fastDisk: false, // the disks turn 20 times as fast
   model: 'st', // 'st' (520ST), '1040', 'megast', 'ste' or 'megaste'
   memory: 0, // KB: 512, 1024, 2048 or 4096; 0 for the model's own
   blitter: null, // true or false; null for the model's own
@@ -35,10 +37,17 @@ export const DEFAULTS = {
   urlParams: true,
 };
 
-const PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'volume', 'muted', 'joyKeys', 'model', 'memory', 'blitter', 'hz', 'mouse'];
+const PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'volume', 'muted', 'joyKeys', 'model', 'memory', 'blitter', 'hz', 'mouse', 'tos', 'fastDisk'];
 const SHARED_PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'volume', 'muted'];
 const SHARED_PREFS_KEY = 'stemu:shared';
 const DISK_PREFIX = 'stemu:disk:';
+const OWN_TOS_KEY = 'stemu:own-tos';
+const TOS_SIZES = [192, 256, 512, 1024].map((k) => k * 1024);
+
+// a TOS ROM image: 192K, 256K, 512K or 1 MB, starting with a branch over its OS header
+export function isTosImage(name, bytes) {
+  return /\.(img|rom)$/i.test(name) && TOS_SIZES.includes(bytes.length) && bytes[0] === 0x60;
+}
 
 function merge(base, over) {
   const out = Array.isArray(base) ? base.slice() : { ...base };
@@ -104,7 +113,7 @@ function zipFiles(files) {
   return new Blob([...parts, ...central, new Uint8Array(end.buffer)]);
 }
 
-const NOTHING = 'No program: drop an ST program (.PRG, .TOS), a disk (.ST, .MSA) or a ZIP of a game here';
+const NOTHING = 'No program: drop an ST program (.PRG, .TOS), a disk (.ST, .MSA), a ZIP of a game or a TOS image (.IMG) here';
 
 const flag = (v) => !['0', 'false', 'no', 'off'].includes(String(v).toLowerCase());
 
@@ -121,6 +130,7 @@ function urlOptions() {
   if (p.has('hz')) o.hz = Number(p.get('hz')) === 60 ? 60 : 50;
   if (p.has('blitter')) o.blitter = flag(p.get('blitter'));
   if (p.has('mouse')) o.mouse = p.get('mouse');
+  if (p.has('tos')) o.tos = ['', 'none', '0'].includes(p.get('tos')) ? '' : p.get('tos') === 'emutos' ? 'emutos.img' : p.get('tos');
   const display = {};
   if (p.has('aspect')) display.aspect = p.get('aspect');
   if (p.has('scanlines')) display.scanlines = Number(p.get('scanlines')) || 0;
@@ -166,8 +176,15 @@ export class STEmu {
     this.blitterChoice = this.pref('blitter', opts.blitter) ?? null;
     this.hz = Number(this.pref('hz', opts.hz)) === 60 ? 60 : 50;
     this.tosImage = null;
+    // the TOS: 'none' (STEmu's own ROM), 'emutos', 'config' (the config's own file) or 'own'
+    // (one the player picked, kept in this browser)
+    const configTos = !opts.tos ? 'none' : opts.tos === 'emutos.img' ? 'emutos' : 'config';
+    this.tosChoice = this.pref('tos', configTos);
+    this.tosName = '';
+    this.fastDisk = !!this.pref('fastDisk', opts.fastDisk);
     this.audio = new Audio();
     this.diskDirty = new Set();
+    this.dirtyDisks = new Set();
   }
 
   isShared(key) { return this.opts.persistShared && SHARED_PREF_KEYS.includes(key); }
@@ -219,12 +236,7 @@ export class STEmu {
     this.audio.onReady = (rate) => { if (this.machine) this.machine.sound.setSampleRate(rate); };
     this.setupHotkeys();
 
-    try {
-      if (o.tos) this.tosImage = await fetchBytes(o.romPath + o.tos);
-    } catch (e) {
-      console.error(e);
-      this.ui.message(`No TOS: ${e.message || e}`, 6000);
-    }
+    await this.loadTos();
     try {
       await this.loadConfiguredMedia();
     } catch (e) {
@@ -270,6 +282,86 @@ export class STEmu {
     try { await this.audio.start(); } catch (e) { console.warn(e); }
   }
 
+  // ---------------------------------------------------------------- the TOS
+  // the chosen TOS's image into tosImage (null: none, STEmu's own ROM)
+  async loadTos() {
+    const o = this.opts, c = this.tosChoice;
+    this.tosImage = null;
+    this.tosName = '';
+    try {
+      if (c === 'emutos') { this.tosImage = await fetchBytes(o.romPath + 'emutos.img'); this.tosName = 'EmuTOS'; }
+      else if (c === 'config' && o.tos) { this.tosImage = await fetchBytes(o.romPath + o.tos); this.tosName = o.tos; }
+      else if (c === 'own') {
+        const own = this.ownTos();
+        if (own) { this.tosImage = own.bytes; this.tosName = own.name; }
+      }
+    } catch (e) {
+      console.error(e);
+      this.ui.message(c === 'emutos' ? `No EmuTOS here (${o.romPath}emutos.img): ${o.romPath}README.md says where it comes from` : `No TOS: ${e.message || e}`, 6000);
+    }
+  }
+
+  // the TOS the player picked, kept in this browser: { name, bytes }, or null
+  ownTos() {
+    try {
+      const j = JSON.parse(localStorage.getItem(OWN_TOS_KEY));
+      return j ? { name: j.name, bytes: fromBase64(j.data) } : null;
+    } catch { return null; }
+  }
+
+  // which TOS to boot: 'none', 'emutos', 'config', or 'own' (with { name, bytes } a new one
+  // picked); the machine switched on again with it
+  async setTos(choice, own = null) {
+    if (own) {
+      if (!TOS_SIZES.includes(own.bytes.length)) { this.ui.message(`${own.name} is not a TOS image (192K, 256K, 512K or 1 MB)`, 4000); return; }
+      try { localStorage.setItem(OWN_TOS_KEY, JSON.stringify({ name: own.name, data: toBase64(own.bytes) })); } catch (e) { console.warn('Could not keep the TOS in the browser', e); }
+      choice = 'own';
+    }
+    this.tosChoice = choice;
+    const configTos = !this.opts.tos ? 'none' : this.opts.tos === 'emutos.img' ? 'emutos' : 'config';
+    this.savePref('tos', choice === configTos ? undefined : choice);
+    await this.loadTos();
+    this.boot();
+    this.ui.message(this.tosImage ? `Booting ${this.tosName}` : 'No TOS: STEmu\'s own ROM', 2000);
+  }
+
+  setFastDisk(on) {
+    this.fastDisk = !!on;
+    this.savePref('fastDisk', this.fastDisk === !!this.opts.fastDisk ? undefined : this.fastDisk);
+    if (this.machine) { this.machine.fastDisk = this.fastDisk; this.machine.fdc.setFast(this.fastDisk); }
+  }
+
+  // ---------------------------------------------------------------- the drives
+  // a disk image put in drive A (0) or B (1) of the running machine, as a player would: TOS
+  // sees the change
+  insertDisk(drive, name, bytes) {
+    const m = this.machine;
+    if (!m) return;
+    this.saveDisk();
+    const d = m.insertDisk(bytes, { name: stName(name), drive, files: !m.tos.tosRom });
+    this.ui.message(`${d.name} in drive ${'AB'[drive]}`, 2000);
+    this.ui.refreshPanel();
+  }
+
+  ejectDisk(drive) {
+    if (!this.machine) return;
+    this.saveDisk();
+    this.machine.ejectDisk(drive);
+    this.ui.refreshPanel();
+  }
+
+  // the disk in a drive as a file (.st or .msa, as it came), with what was written to it
+  downloadDisk(drive) {
+    const d = this.machine && this.machine.diskIn(drive);
+    if (!d) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([d.bytes()]));
+    a.download = d.name.toLowerCase();
+    document.body.append(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
   // called once at the start to load the config's media; a host may replace it (Hewco's
   // panel puts its own program in with addFile)
   async loadConfiguredMedia() {
@@ -284,6 +376,7 @@ export class STEmu {
   // for the drive. Returns the kinds added.
   async addFile(name, bytes, type) {
     bytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    if (!type && isTosImage(name, bytes)) { await this.setTos('own', { name: name.split(/[\\/]/).pop(), bytes }); return ['tos']; }
     let items;
     if (type === 'prg' || type === 'disk' || type === 'file') items = [{ name: stName(name.split(/[\\/]/).pop()), type, data: bytes }];
     else items = await expand(name, bytes);
@@ -308,6 +401,7 @@ export class STEmu {
     this.saveDisk();
     const added = await this.addFile(file.name, bytes);
     if (!added.length) { this.ui.message(`Nothing to use in ${file.name}`, 4000); return; }
+    if (added.includes('tos')) { this.start(); return; }
     this.boot();
     this.ui.message(added.includes('program') ? `Loaded ${this.media.program}` : `${file.name} is on the drive`, 2500);
     this.start();
@@ -333,8 +427,12 @@ export class STEmu {
       this.ui.refreshPanel();
     };
     if (this.tosImage) {
-      // (stage 2: the user's TOS boots by itself; programs and disks wait for the WD1772)
-      this.ui.message('Booting TOS: STEmu can\'t give it disks yet', 4000);
+      // TOS boots by itself from drive A: the game's disk; a program in the AUTO folder of a
+      // disk made for it (with the game's other files); or a blank disk
+      try { m.insertDisk(this.tosDisk(m), { name: this.tosDiskName() }); } catch (e) {
+        console.error(e);
+        this.ui.message(String(e.message || e), 6000);
+      }
     } else if (this.media.program) {
       try {
         const it = this.media.files.find((f) => f.name === this.media.program);
@@ -359,18 +457,36 @@ export class STEmu {
     return true;
   }
 
-  machineOptions() {
-    return { model: this.modelChoice, memory: this.memory, blitter: this.blitterChoice, hz: this.hz, tos: this.tosImage };
+  // the disk TOS boots from: see boot()
+  tosDiskName() {
+    const p = this.media.program;
+    if (!p) return 'BLANK.ST';
+    const it = this.media.files.find((f) => f.name === p);
+    return it && it.type === 'disk' ? p : p.split('\\').pop().replace(/\.[^.]*$/, '') + '.ST';
   }
 
-  // the files the program writes, and the disk it writes to, kept for saveDisk
+  tosDisk(m) {
+    const p = this.media.program, name = this.tosDiskName();
+    // (a disk written to before, kept in this browser, comes back as it was left)
+    if (m.files.has(name) && (!p || name !== p)) return m.files.get(name);
+    if (!p) return makeDisk({ label: 'BLANK', date: new Date(2026, 0, 1) });
+    const it = this.media.files.find((f) => f.name === p);
+    if (it && it.type === 'disk') return m.files.get(p);
+    const files = {};
+    for (const f of this.media.files) if (f.name !== p && f.type !== 'disk') files[f.name] = m.files.get(f.name) || f.data;
+    // (TOS runs the AUTO folder's .PRG files: a .TOS or .TTP goes there as one)
+    files['AUTO\\' + p.split('\\').pop().replace(/\.[^.]*$/, '') + '.PRG'] = m.files.get(p);
+    return makeDisk({ files, label: p.split('\\').pop().replace(/\.[^.]*$/, '').slice(0, 11) });
+  }
+
+  machineOptions() {
+    return { model: this.modelChoice, memory: this.memory, blitter: this.blitterChoice, hz: this.hz, tos: this.tosImage, drives: this.opts.drives, fastDisk: this.fastDisk };
+  }
+
+  // the files the program writes, and the disks written to, kept for saveDisk
   watchWrites(m) {
     m.onFileWrite = (name) => this.diskDirty.add(name);
-    m.onDiskWrite = (disk) => {
-      const name = disk.name;
-      m.files.set(name, /\.MSA$/i.test(name) ? packMsa(disk) : disk.data.slice());
-      this.diskDirty.add(name);
-    };
+    m.onDiskWrite = (disk) => { if (disk) this.dirtyDisks.add(disk); };
   }
 
   // the ST as just switched on: the one there is, set up again (a new machine object would
@@ -379,6 +495,8 @@ export class STEmu {
     const m = this.machine;
     if (m && m.sound.sampleRate === this.audio.sampleRate && typeof m.configure === 'function') {
       m.onExit = m.onConsole = m.onFileWrite = m.onDiskWrite = null;
+      m.driveCount = opts.drives;
+      m.fastDisk = opts.fastDisk;
       m.configure({ ...opts, startTime: new Date() });
       return m;
     }
@@ -426,6 +544,9 @@ export class STEmu {
   // the files the program wrote, into the browser (a deleted file is remembered as gone)
   saveDisk() {
     const m = this.machine;
+    // (a disk's image, written to sector by sector, is copied once here)
+    if (m) for (const d of this.dirtyDisks) { m.files.set(d.name, d.bytes()); this.diskDirty.add(d.name); }
+    this.dirtyDisks.clear();
     if (!m || !this.diskKey || !this.diskDirty.size) return;
     const saved = this.readDisk();
     for (const name of this.diskDirty) {
@@ -566,7 +687,7 @@ export class STEmu {
 
   restoreState(state) {
     this.saveDisk();
-    const m = this.freshMachine({ model: state.model, memory: state.memoryKb, blitter: state.hasBlitter, hz: state.hzChoice, tos: this.tosImage });
+    const m = this.freshMachine({ ...this.machineOptions(), model: state.model, memory: state.memoryKb, blitter: state.hasBlitter, hz: state.hzChoice });
     // (a state that won't go in: the program started again, not left half-loaded)
     try { m.loadState(state); } catch (e) { this.boot(); throw e; }
     this.machine = m;

@@ -232,6 +232,37 @@ try {
   check('60 Hz from the settings', await p.eval('(window.stemu.setMachine({ hz: 60 }), window.stemu.machine.video.hz)') === 60);
   check('no script errors on the page', !p.errors.length, JSON.stringify(p.errors).slice(0, 500));
 
+  // ---- EmuTOS chosen in the settings (when web/roms/emutos.img is there): the program goes
+  // into the AUTO folder of a disk made for it, runs under TOS, writes its file to that disk,
+  // which the page keeps and gives back on the next boot
+  if (fs.existsSync(path.join(root, 'web/roms/emutos.img'))) {
+    p.errors.length = 0;
+    const run = (n) => `(() => { const m = window.stemu.machine; for (let i = 0; i < ${n}; i++) m.runFrame(); return true; })()`;
+    await p.eval('window.stemu.setMachine({ model: "st", hz: 50 })');
+    await p.eval('window.stemu.setTos("emutos")');
+    await p.eval('(window.stemu.setFastDisk(true), window.stemu.pause(true), true)');
+    check('EmuTOS from the settings: it boots, a disk made for the program in A', await p.eval('[window.stemu.machine.tos.tosRom, window.stemu.machine.disk && window.stemu.machine.disk.name].join()') === 'true,TEST.ST');
+    await p.eval(run(500));
+    // (the program's first word of the screen is colour 1: red under TOS's palette)
+    check('EmuTOS: the program runs from the AUTO folder', (await p.eval('window.stemu.machine.pixel(0, 0)') & 0xffffff) === 0x0000ff, ((await p.eval('window.stemu.machine.pixel(0, 0)')) >>> 0).toString(16));
+    await p.eval('(window.stemu.machine.key("Enter", true), true)');
+    await p.eval(run(10));
+    await p.eval('(window.stemu.machine.key("Enter", false), true)');
+    await p.eval(run(150));
+    check('EmuTOS: the program writes its file onto the disk', await p.eval('window.stemu.machine.disk.dirty && [...window.stemu.machine.disk.files().keys()].includes("SAVE.DAT")'));
+    check('EmuTOS: the page keeps the disk in the browser', await p.eval('(window.stemu.saveDisk(), window.stemu.savedFileNames().includes("TEST.ST"))'));
+    check('EmuTOS: a new boot has the disk as it was left', await p.eval('(window.stemu.boot(), [...window.stemu.machine.disk.files().keys()].includes("SAVE.DAT"))'));
+    await p.eval('window.stemu.insertDisk(1, "other.st", window.stemu.machine.disk.bytes())');
+    check('EmuTOS: a disk put in drive B', await p.eval('window.stemu.machine.diskIn(1).name') === 'OTHER.ST');
+    check('the settings panel shows the TOS and the drives', await p.eval('(window.stemu.ui.refreshPanel(), document.querySelector(".st-drives").textContent.includes("TEST.ST") && [...document.querySelectorAll(".st-panel select")].some((s) => s.value === "emutos"))'));
+    await p.eval('window.stemu.setTos("none")');
+    await p.eval('(window.stemu.pause(false), true)');
+    let back = 0;
+    for (let i = 0; i < 20 && back < 30; i++) { await sleep(200); back = await p.eval(peek('stemu', 'peekWord', COUNT)); }
+    check('no TOS again: the program runs at once', back >= 30, String(back));
+    check('EmuTOS: no script errors', !p.errors.length, JSON.stringify(p.errors).slice(0, 500));
+  }
+
   // ---- Hewco's way: the class made by hand, media from addFile, VS Code's full screen
   p.errors.length = 0;
   await p.navigate(`${PAGE}/hewco.html`);

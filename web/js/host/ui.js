@@ -39,6 +39,7 @@ const MEMORY_LABELS = [[0, 'Usual for the model'], [512, '512K'], [1024, '1 MB']
 const HZ_LABELS = [[50, '50 Hz (PAL, Europe)'], [60, '60 Hz (NTSC, America)']];
 const BLITTER_LABELS = [['', 'As the model has'], ['on', 'On'], ['off', 'Off']];
 const SCANLINES = [[0, 'Off'], [0.35, 'Light'], [0.6, 'Strong']];
+const TOS_LABELS = [['none', 'None: STEmu\'s own (programs start at once)'], ['emutos', 'EmuTOS (boots to its desktop)']];
 const MOUSE_LABELS = [['capture', 'Captured (click the picture; Esc lets go)'], ['absolute', 'Follows the pointer'], ['off', 'Off']];
 
 export function createUi(app, container) {
@@ -66,13 +67,17 @@ export function createUi(app, container) {
   start.hidden = true;
   screen.append(start);
 
-  const drop = el('div', { class: 'st-drop' }, '<div>Drop an ST program (PRG, TOS), a disk (ST, MSA) or a ZIP of a game\'s files</div>');
+  const drop = el('div', { class: 'st-drop' }, '<div>Drop an ST program (PRG, TOS), a disk (ST, MSA), a ZIP of a game\'s files or a TOS image (IMG)</div>');
   drop.hidden = true;
   screen.append(drop);
 
   container.append(screen);
 
-  const fileInput = el('input', { type: 'file', accept: '.prg,.tos,.ttp,.app,.st,.msa,.zip', hidden: '' });
+  const fileInput = el('input', { type: 'file', accept: '.prg,.tos,.ttp,.app,.st,.msa,.zip,.img,.rom', hidden: '' });
+  // the settings' own pickers: a TOS image, a disk for drive A or B
+  const tosInput = el('input', { type: 'file', accept: '.img,.rom', hidden: '' });
+  const diskInput = el('input', { type: 'file', accept: '.st,.msa', hidden: '' });
+  let diskDrive = 0;
   const btn = (name, title, onclick) => el('button', { class: 'st-btn', type: 'button', title, 'aria-label': title, onclick }, icon(name));
   const toolbar = el('div', { class: 'st-toolbar' });
   const h = app.opts.hotkeys;
@@ -101,7 +106,7 @@ export function createUi(app, container) {
   if (canLoad) right.append(bLoad);
   if (full && o.settings) right.append(bSettings);
   right.append(bFull);
-  toolbar.append(left, el('div', { class: 'st-title' }), right, fileInput);
+  toolbar.append(left, el('div', { class: 'st-title' }), right, fileInput, tosInput, diskInput);
   toolbar.querySelector('.st-title').textContent = o.title || '';
   if (o.toolbar) container.append(toolbar);
   else container.classList.add('st-notoolbar');
@@ -246,8 +251,13 @@ export function createUi(app, container) {
     const r = app.renderer;
     const m = app.machine;
     const info = el('p', { class: 'st-help' });
-    info.textContent = app.program ? `${app.program} on ${m.spec.name.startsWith('Mega') ? 'a' : 'an'} ${m.spec.name} with ${m.memoryKb >= 1024 ? m.memoryKb / 1024 + ' MB' : m.memoryKb + 'K'}${m.hasBlitter ? ' and a blitter' : ''}, ${m.hzChoice} Hz` +
-      (m.exited ? (m.error ? `: stopped (${m.error})` : `: ended (exit code ${m.exitCode})`) : '') : 'No program';
+    info.textContent = (app.program ? `${app.program} on ${m.spec.name.startsWith('Mega') ? 'a' : 'an'} ${m.spec.name} with ${m.memoryKb >= 1024 ? m.memoryKb / 1024 + ' MB' : m.memoryKb + 'K'}${m.hasBlitter ? ' and a blitter' : ''}, ${m.hzChoice} Hz` +
+      (m.exited && !app.tosImage ? (m.error ? `: stopped (${m.error})` : `: ended (exit code ${m.exitCode})`) : '') : 'No program') +
+      (app.tosImage ? `; ${app.tosName} booted` : '');
+    const tosLabels = TOS_LABELS.slice();
+    if (app.opts.tos && app.opts.tos !== 'emutos.img') tosLabels.push(['config', `${app.opts.tos} (this page's)`]);
+    const own = app.ownTos();
+    if (own) tosLabels.push(['own', `Your own: ${own.name}`]);
     panel.append(
       section('Machine',
         info,
@@ -255,8 +265,12 @@ export function createUi(app, container) {
         select('Memory', MEMORY_LABELS, app.memory || 0, (v) => app.setMachine({ memory: Number(v) })),
         select('Blitter', BLITTER_LABELS, app.blitterChoice === null ? '' : app.blitterChoice ? 'on' : 'off', (v) => app.setMachine({ blitter: v === '' ? null : v === 'on' })),
         select('Frequency', HZ_LABELS, app.hz, (v) => app.setMachine({ hz: Number(v) })),
+        select('TOS', tosLabels, app.tosChoice, (v) => app.setTos(v)),
+        el('div', { class: 'st-actions st-tos' }),
+        el('p', { class: 'st-help' }, 'With a TOS the machine boots as a real one does: from the disk in drive A (a program is put in the AUTO folder of a disk made for it), to the desktop. Your own TOS image (.img, 192K or 256K) is kept in this browser; dropping one on the page picks it too.'),
         el('div', { class: 'st-actions st-machine' }),
       ),
+      section('Drives', el('div', { class: 'st-drives' })),
       section('Display',
         select('Shape', [['4:3', '4:3, as a television or monitor'], ['square', 'Square pixels']], r.aspect, (v) => app.setDisplay({ aspect: v })),
         select('Scanlines', SCANLINES, SCANLINES.reduce((best, s) => (Math.abs(s[0] - r.scanlines) < Math.abs(best - r.scanlines) ? s[0] : best), 0), (v) => app.setDisplay({ scanlines: Number(v) })),
@@ -272,9 +286,22 @@ export function createUi(app, container) {
         el('p', { class: 'st-help' }, 'Keys for the joystick in port 1 (they still type too). Gamepads work by themselves: the d-pad or left stick, and the face buttons to fire; a second gamepad is the joystick in port 0, the mouse\'s.'),
       ),
       section('Keyboard', el('p', { class: 'st-help' }, 'The ST\'s keys are where a PC keyboard has them. Undo is F11 (or End), Help is F12 (or Page Up); the keypad\'s ( and ) are Num Lock (or Page Down) and Scroll Lock; Clr Home is Home.')),
-      section('Drive', el('div', { class: 'st-actions st-disk' })),
+      section('Saved files', el('div', { class: 'st-actions st-disk' })),
     );
     panel.querySelector('.st-machine').append(action('Restart', () => app.reset()), action('Unload program', () => app.unload()));
+    panel.querySelector('.st-tos').append(action('Choose your own TOS…', () => tosInput.click()));
+    const drives = panel.querySelector('.st-drives');
+    for (const n of m.fdc.drives.map((d, i) => (d.present ? i : -1)).filter((i) => i >= 0)) {
+      const d = m.diskIn(n);
+      const row = el('div', { class: 'st-row' }, '<span></span>');
+      row.firstChild.textContent = `${'AB'[n]}: ${d ? d.name + (d.dirty ? ' (written to)' : '') : 'empty'}`;
+      const acts = el('div', { class: 'st-actions' });
+      acts.append(action(d ? 'Swap…' : 'Insert…', () => { diskDrive = n; diskInput.click(); }));
+      if (d) acts.append(action('Eject', () => app.ejectDisk(n)), action('Download', () => app.downloadDisk(n)));
+      row.append(acts);
+      drives.append(row);
+    }
+    drives.append(check('Fast disk (it turns 20 times as fast)', app.fastDisk, (v) => app.setFastDisk(v)));
     panel.querySelector('.st-keyreset').append(action('Default keys', () => { app.resetJoyKeys(); buildPanel(); }));
     const disk = panel.querySelector('.st-disk');
     const saved = app.savedFileNames();
@@ -404,6 +431,16 @@ export function createUi(app, container) {
       });
       screen.addEventListener('pointerdown', () => { app.start(); canvas.focus({ preventScroll: true }); });
       document.addEventListener('pointerlockchange', () => ui.update());
+      tosInput.addEventListener('change', async () => {
+        const f = tosInput.files[0];
+        tosInput.value = '';
+        if (f) app.setTos('own', { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) }).then(() => buildPanel()).catch((e) => ui.message(String(e.message || e), 5000));
+      });
+      diskInput.addEventListener('change', async () => {
+        const f = diskInput.files[0];
+        diskInput.value = '';
+        if (f) app.insertDisk(diskDrive, f.name, new Uint8Array(await f.arrayBuffer()));
+      });
       fileInput.addEventListener('change', () => {
         if (fileInput.files[0]) app.loadFile(fileInput.files[0]).catch((e) => ui.message(String(e.message || e), 5000));
         fileInput.value = '';
