@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>STEmu</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/stemu.css">
+  <style>
+    html, body { margin: 0; height: 100%; background: #0b0b0c; }
+    #stemu { position: fixed; inset: 0; }
+    noscript { color: #ddd; font: 16px system-ui, sans-serif; display: block; padding: 2em; }
+  </style>
+</head>
+<body>
+  <div id="stemu"></div>
+  <noscript>This Atari ST emulator needs JavaScript.</noscript>
+  <script type="module">
+    import { STEmu } from './js/stemu.js';
+    import config from './config.js';
+
+    STEmu.create(document.getElementById('stemu'), config).then((st) => {
+      window.stemu = st;
+    }).catch((e) => {
+      console.error(e);
+      document.getElementById('stemu').textContent = 'Failed to start: ' + (e.message || e);
+    });
+  </script>
+</body>
+</html>

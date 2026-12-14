@@ -1,11 +1,12 @@
-// npm test: the machine's API with its 68000 test programs (api.mjs), and the SingleStepTests
-// 68000 suite when it has been fetched (cpu-tests.mjs; fetch-cpu-tests.mjs gets it).
+// npm test: the machine's API with its 68000 test programs (api.mjs), the SingleStepTests
+// 68000 suite when it has been fetched (cpu-tests.mjs; fetch-cpu-tests.mjs gets it) and the page
+// in a headless Firefox when one is found (browser.mjs).
 // `npm test -- --quick` runs 200 of each CPU file's tests. GPL v2 or later, see LICENSE.
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const quick = process.argv.includes('--quick');
-const tests = [['api.mjs'], ['cpu-tests.mjs', '--show', '0', ...(quick ? ['--quick'] : [])]];
+const tests = [['api.mjs'], ['cpu-tests.mjs', '--show', '0', ...(quick ? ['--quick'] : [])], ['browser.mjs']];
 let failed = 0;
 for (const [t, ...args] of tests) {
   const file = fileURLToPath(new URL(t, import.meta.url));

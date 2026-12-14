@@ -112,9 +112,10 @@ function assemble(src, boot) {
   }
 }
 
-// a program from its source: { bytes, syms } (syms: each label's offset from the text's start)
-export function program(src, { boot = false } = {}) {
-  const key = crypto.createHash('sha1').update((boot ? 'boot\n' : 'prg\n') + src).digest('hex').slice(0, 16);
+// a program from its source: { bytes, syms } (syms: each label's offset from the text's start).
+// group: the test file it is for (the start of its cache file's name)
+export function program(src, { boot = false, group = 'api' } = {}) {
+  const key = group + '-' + crypto.createHash('sha1').update((boot ? 'boot\n' : 'prg\n') + src).digest('hex').slice(0, 16);
   const file = path.join(CACHE, key + '.json');
   used.add(key + '.json');
   if (fs.existsSync(file)) {
@@ -128,7 +129,7 @@ export function program(src, { boot = false } = {}) {
   return r;
 }
 
-// the cache's files no test used this run, removed (after a whole run of the tests)
-export function prune() {
-  for (const f of fs.readdirSync(CACHE)) if (f.endsWith('.json') && !used.has(f)) fs.rmSync(path.join(CACHE, f));
+// a group's files in the cache that no test used this run, removed (after a whole run of its tests)
+export function prune(group = 'api') {
+  for (const f of fs.readdirSync(CACHE)) if (f.startsWith(group + '-') && f.endsWith('.json') && !used.has(f)) fs.rmSync(path.join(CACHE, f));
 }

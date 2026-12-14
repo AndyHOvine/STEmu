@@ -21,6 +21,7 @@
 
 import { ROM, SYM } from './strom.js';
 import { keyChar } from './keys.js';
+import { Vt52 } from './console.js';
 
 // low memory used by STEmu's TOS (TOS's own variables are at $400-$5FF as TOS has them)
 export const LOW = {
@@ -40,6 +41,7 @@ const BOMBS = { 2: 'bus error', 3: 'address error', 4: 'illegal instruction', 5:
 export class NoTos {
   constructor(m) {
     this.m = m;
+    this.vt = new Vt52(m); // what is printed, on the screen
     this.rom = new Uint8Array(0);
     this.romBase = 0xfc0000;
     this.romSize = 0x30000;
@@ -93,6 +95,7 @@ export class NoTos {
 
   install() {
     this.state();
+    this.vt.reset();
     const m = this.m, mem = m.mem, cpu = m.cpu;
     m.cpu.native = (op) => this.native(op);
     this.romBase = m.ste ? 0xe00000 : 0xfc0000;
@@ -440,6 +443,13 @@ export class NoTos {
     return 'next';
   }
 
+  // text printed: to the machine's console (machine.console, onConsole) and on the screen;
+  // raw: control codes drawn as characters (Bconout to device 5)
+  out(text, raw = false) {
+    this.m.print(text);
+    this.vt.write(text, raw);
+  }
+
   // ---------------------------------------------------------------- GEMDOS
   gemdos(fn, w, l, args, ssp, sr) {
     const m = this.m, cpu = m.cpu;
@@ -449,16 +459,16 @@ export class NoTos {
       case 0x31: return this.terminate(w(6) & 0xffff);
       case 0x01: return this.waitKey('cconin');
       case 0x07: case 0x08: return this.waitKey('raw');
-      case 0x02: m.print(String.fromCharCode(w(2) & 0xff)); return 0;
+      case 0x02: this.out(String.fromCharCode(w(2) & 0xff)); return 0;
       case 0x03: return 0;
       case 0x04: case 0x05: return 0;
       case 0x06: {
         const c = w(2) & 0xff;
         if (c === 0xff) return this.popKey() ?? 0;
-        m.print(String.fromCharCode(c));
+        this.out(String.fromCharCode(c));
         return 0;
       }
-      case 0x09: m.print(this.str(l(2))); return 0;
+      case 0x09: this.out(this.str(l(2))); return 0;
       case 0x0a: this.line = { buf: l(2), text: '' }; return this.waitKey('line');
       case 0x0b: return this.keyAvailable() ? -1 : 0;
       case 0x0e: this.drive = w(2) & 15; return this.rl(0x4c2);
@@ -604,7 +614,7 @@ export class NoTos {
     if (h === 1 || h === 2 || (h < 6 && !this.handles.has(h))) {
       let s = '';
       for (let i = 0; i < count; i++) s += String.fromCharCode(this.rb(buf + i));
-      this.m.print(s);
+      this.out(s);
       return count;
     }
     const f = this.handles.get(h);
@@ -763,15 +773,15 @@ export class NoTos {
       if (ch === 13 || ch === 10) {
         this.wb(ln.buf + 1, ln.text.length);
         for (let i = 0; i < ln.text.length; i++) this.wb(ln.buf + 2 + i, ln.text.charCodeAt(i));
-        m.print('\r\n');
+        this.out('\r\n');
         cpu.d[0] = ln.text.length;
         this.line = null;
       } else {
-        if (ch === 8) { if (ln.text.length) { ln.text = ln.text.slice(0, -1); m.print('\b \b'); } } else if (ch >= 32 && ln.text.length < max) { ln.text += String.fromCharCode(ch); m.print(String.fromCharCode(ch)); }
+        if (ch === 8) { if (ln.text.length) { ln.text = ln.text.slice(0, -1); this.out('\b \b'); } } else if (ch >= 32 && ln.text.length < max) { ln.text += String.fromCharCode(ch); this.out(String.fromCharCode(ch)); }
         return 'next';
       }
     } else {
-      if (this.keyMode === 'cconin' && ch) m.print(String.fromCharCode(ch));
+      if (this.keyMode === 'cconin' && ch) this.out(String.fromCharCode(ch));
       cpu.d[0] = k;
     }
     this.keyMode = null;
@@ -885,7 +895,7 @@ export class NoTos {
       }
       case 1: return w(2) === 2 ? (this.keyAvailable() ? -1 : 0) : 0;
       case 2: return w(2) === 2 ? this.waitKey('raw') : 0;
-      case 3: if (w(2) === 2 || w(2) === 5) m.print(String.fromCharCode(w(4) & 0xff)); return 0;
+      case 3: if (w(2) === 2 || w(2) === 5) this.out(String.fromCharCode(w(4) & 0xff), w(2) === 5); return 0;
       case 4: {
         // Rwabs: logical sectors of the floppy
         const rw = w(2), buf = l(4), count = w(8), rec = w(10) & 0xffff, dev = w(12);
@@ -949,7 +959,13 @@ export class NoTos {
         const log = l(2), phys = l(6), rez = w(10);
         if ((log | 0) > 0) this.wl(0x44e, log);
         if ((phys | 0) > 0) { v.base = phys & (m.ste ? 0x3ffffe : 0x3fff00); }
-        if (rez >= 0 && rez <= 2) { v.res = rez; this.ww(0x44c, rez); this.lineA(); }
+        if (rez >= 0 && rez <= 2) {
+          // (a new resolution: the screen cleared and the console back to its start, as TOS does)
+          v.res = rez; this.ww(0x44c, rez); this.lineA();
+          const at = this.rl(0x44e);
+          if (at + 32000 <= m.ramSize) m.mem.fill(0, at, at + 32000);
+          this.vt.reset();
+        }
         return 0;
       }
       case 6: this.wl(0x45a, l(2)); return 0;
@@ -1081,11 +1097,14 @@ export class NoTos {
       program: this.program, snapshot: this.snapshot, seed: this.seed, timeOffset: this.timeOffset, kbshift: this.kbshift,
       packet: this.packet.slice(), packetLen: this.packetLen, keyMode: this.keyMode, line: this.line, dosound: { ...this.dosound },
       autoQueue: this.autoQueue.slice(), rom: this.rom.slice(), romBase: this.romBase, romSize: this.romSize, tosRom: this.tosRom,
+      vt: this.vt.saveState(),
     };
   }
 
   loadState(s) {
-    Object.assign(this, s);
+    const { vt, ...rest } = s;
+    Object.assign(this, rest);
+    if (vt) this.vt.loadState(vt);
     this.handles = new Map(s.handles.map(([h, f]) => [h, { ...f, data: f.data.slice() }]));
     this.searches = new Map(s.searches);
     this.rom = s.rom.slice();

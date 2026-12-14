@@ -9,6 +9,7 @@
 
 import { AtariST, JOY } from '../../web/js/emu/st.js';
 import { packMsa, readDisk } from '../../web/js/emu/disk.js';
+import { FONT8 } from '../../web/js/emu/font.js';
 import { program, prune } from './prg.mjs';
 
 let passed = 0, failed = 0;
@@ -109,7 +110,51 @@ quit:	.ds.b	1
   check('the command line is in the basepage', m.peek(at('cmd_len')) === 7 && m.peek(at('cmd_first')) === 0x6f);
   check('the BSS is cleared and the text is in its place', prg.text === 0x8100 && prg.bss === prg.data + 28, JSON.stringify(prg));
   check('what it left behind is as it was', m.exitCheck && m.exitCheck.ok, JSON.stringify(m.exitCheck));
+  // the text on the screen: 'H' in the first 8 x 8 cell, in colour 15 (black) on colour 0 (white)
+  const ink = m.video.rgba[15] >>> 0, paper = m.video.rgba[0] >>> 0;
+  let drawn = true;
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) if ((m.pixel(x, y) >>> 0) !== (FONT8[72 * 8 + y] & (0x80 >> x) ? ink : paper)) drawn = false;
+  check('what it prints is on the screen (VT52, 8 x 8)', drawn && (m.pixel(0, 8) >>> 0) === paper);
   check('no error', m.error === null, m.error);
+}
+
+// ---------------------------------------------------------------- the console's VT52 codes
+{
+  const { m, run } = start(asm`
+start:	pea	msg
+	gemdos	9,6
+	pterm0
+	.data
+msg:	.ascii	"top line\r\n"
+	.byte	27
+	.ascii	"Y"
+	.byte	32+2, 32+5
+	.ascii	"X"
+	.byte	27
+	.ascii	"b"
+	.byte	1
+	.ascii	"R"
+	.byte	27, 0x62, 15, 27, 0x70
+	.ascii	"V"
+	.byte	27, 0x71, 27, 0x59, 32+24, 32+0
+	.ascii	"bottom\n"
+	.byte	0
+	.bss
+quit:	.ds.b	1
+`);
+  run(5);
+  const ink = (c) => m.video.rgba[c] >>> 0;
+  const cell = (col, row, ch, fg, bg = 0) => {
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+      if ((m.pixel(col * 8 + x, row * 8 + y) >>> 0) !== (FONT8[ch * 8 + y] & (0x80 >> x) ? ink(fg) : ink(bg))) return false;
+    }
+    return true;
+  };
+  // the line feed at the bottom scrolled everything up a row
+  check('VT52: ESC Y puts the cursor', cell(5, 1, 0x58, 15), 'X');
+  check('VT52: ESC b chooses the text colour', cell(6, 1, 0x52, 1), 'R');
+  check('VT52: ESC p reverses', cell(7, 1, 0x56, 0, 15), 'V');
+  check('VT52: a line feed on the last row scrolls up', cell(0, 23, 0x62, 15) && !cell(0, 0, 0x74, 15) && cell(0, 24, 0x20, 15));
 }
 
 // ---------------------------------------------------------------- GEMDOS: files and memory
