@@ -65,6 +65,10 @@ export class Cpu68k {
     this.onException = null; // (vector, pc): told of every exception taken (for tools)
     this.onHalt = null; // a double bus fault stopped the CPU
     this.ipl = 0;
+    this.native = null; // (op) for $71xx run at nativeFrom or above: false (invalid), 'jump' or anything else (go on)
+    this.nativeFrom = 0xe00000;
+    this.speed = 1; // the Mega STE's 16 MHz with its cache: 2 (instructions take half the time)
+    this.runUntil = 0; // run() stops here; the machine may bring it nearer
     this.ops = new Array(0x10000);
     this.build();
     this.reset(false);
@@ -234,12 +238,14 @@ export class Cpu68k {
     }
   }
 
-  // runs until the cycle count reaches `until` (or a debugger trap stops it: true then)
+  // runs until the cycle count reaches `until` (or a debugger trap stops it: true then). The
+  // machine may lower runUntil meanwhile (an event brought nearer by a register written).
   run(until) {
-    while (this.cycles < until) {
+    this.runUntil = until;
+    while (this.cycles < this.runUntil) {
       if (this.stopped || this.halted) {
         if (this.ipl > this.intMask || this.ipl === 7) { this.step(); continue; }
-        this.cycles = until;
+        this.cycles = this.runUntil;
         return false;
       }
       const pc = (this.fetchAddr - 4) >>> 0;
@@ -250,7 +256,11 @@ export class Cpu68k {
         if (this.cycles !== c) return true;
       }
       if (this.ipl > this.intMask || this.ipl === 7) { this.step(); continue; }
-      this.execute(pc);
+      if (this.speed !== 1) {
+        const c0 = this.cycles;
+        this.execute(pc);
+        this.cycles = c0 + (this.cycles - c0) / this.speed;
+      } else this.execute(pc);
     }
     return false;
   }
@@ -556,6 +566,14 @@ export class Cpu68k {
     const line = op >> 12;
     if (line === 0xa) return () => c.exception(10, c.instPc);
     if (line === 0xf) return () => c.exception(11, c.instPc);
+    if (line === 7) {
+      // $71xx-$7Fxx with bit 8 set: invalid, unless a machine's ROM uses them to call into it
+      return () => {
+        const r = c.native !== null && c.instPc >= c.nativeFrom ? c.native(op) : false;
+        if (r === false) c.exception(4, c.instPc);
+        else if (r !== 'jump') c.prefetch();
+      };
+    }
     return () => c.exception(4, c.instPc);
   }
 
@@ -1051,8 +1069,9 @@ export class Cpu68k {
                 if (!c.s) return c.privilege();
                 const v = c.ext();
                 c.sr = v & 0xa71f;
+                c.prefetch();
                 c.stopped = true;
-                // (the queue isn't refilled until an interrupt or trace takes the CPU on)
+                return 'stop';
               };
             case 0x4e73: // RTE
               return () => {
