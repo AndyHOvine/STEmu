@@ -668,7 +668,7 @@ if (!ROM) {
     check(`EmuTOS on an ${M}: ... with TOS's vectors back (VBL, the ACIA) and its colour 0`, words.length >= 6 && parseInt(words[3], 16) === m.peekLong(0x70) && parseInt(words[3], 16) >= m.tos.romBase && parseInt(words[4], 16) >= m.tos.romBase && parseInt(words[5], 16) === (model === 'st' ? 0x777 : 0xfff),
       words.join(' '));
     check(`EmuTOS on an ${M}: then the GEM desktop (menu bar, desktop pattern)`, desktop(m), `${frames} frames; the picture in ${shot(m, 'tos-' + model)}`);
-    console.log(`(EmuTOS on an ${M}: the desktop after ${frames} frames, ${(frames / 50).toFixed(1)} s of the ST's time, ${ms} ms here)`);
+    console.log(`(EmuTOS on an ${M}: the desktop after ${frames} frames, ${m.time.toFixed(1)} s of the ST's time at ${m.video.frameHz} Hz, ${ms} ms here)`);
   }
   // the memory sizes, as EmuTOS's own size test finds them
   for (const [model, kb] of [['1040', 1024], ['st', 2048], ['ste', 4096], ['megaste', 2048]]) {

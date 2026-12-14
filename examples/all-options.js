@@ -4,8 +4,11 @@ export default {
   memory: 0, // KB: 512, 1024, 2048, 4096; 0 for the model's own
   blitter: null, // true or false; null for the model's own (Mega ST, STE and Mega STE have one)
   hz: 50, // 50 (PAL) or 60 (NTSC)
+  monitor: 'colour', // 'colour' (low and medium resolution) or 'mono' (high resolution, 71 Hz)
   romPath: 'roms/',
-  tos: '', // stage 2: a TOS ROM's file name in romPath; '' for STEmu's own
+  tos: '', // '' for STEmu's own ROM (no TOS); 'emutos.img' for EmuTOS, or another TOS image's file name, in romPath
+  drives: 2, // floppy drives: 1 or 2
+  fastDisk: false, // the disks turn 20 times as fast
   media: { file: 'games/GAME.PRG', run: '', args: '', files: {} },
   joystick: { keys: { up: [], down: [], left: [], right: [], fire1: [] }, keysOnly: false },
   touchKeys: {},
