@@ -838,9 +838,13 @@ export class Cpu68k {
       return () => {
         const v = c.readEa(sm, sr, sz);
         c.logic(v, sz);
-        const h = c.ext();
-        c.writeMem(((h << 16) | c.irc) >>> 0, v, sz);
-        c.ext();
+        if (sm < 2 || (sm === 7 && sr === 4)) {
+          c.writeMem(c.ext32(), v, sz);
+        } else {
+          const h = c.ext();
+          c.writeMem(((h << 16) | c.irc) >>> 0, v, sz);
+          c.ext();
+        }
         c.prefetch();
       };
     }
