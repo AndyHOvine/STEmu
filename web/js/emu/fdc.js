@@ -141,11 +141,12 @@ export class Fdc {
 
   get side() { return (this.m.sound.regs[14] & 1) ^ 1; }
 
-  insert(n, disk, now) {
+  // a disk put in (or taken out: null); swap: while the machine runs (the write-protect
+  // sensor flickers as it goes in), not before it is switched on
+  insert(n, disk, now, swap = true) {
     const d = this.drives[n & 1];
     d.disk = disk;
-    d.changeAt = now;
-    d.changeEnd = now + 0.3 * this.m.hz;
+    if (swap) { d.changeAt = now; d.changeEnd = now + 0.3 * this.m.hz; } else d.changeEnd = -Infinity;
   }
 
   // the write-protect sensor: on with no disk; while a disk goes in or out it flickers (off,

@@ -204,12 +204,12 @@ export class AtariST {
     bytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     const disk = readDisk(bytes, name);
     disk.writeProtect = writeProtect;
-    this.fdc.insert(drive, disk, this.cpu.cycles);
+    this.fdc.insert(drive, disk, this.cpu.cycles, this.cpu.cycles > 0);
     if (files && !this.tos.tosRom && drive === 0) for (const [k, v] of disk.files()) if (!this.files.has(k)) this.files.set(k, v);
     return disk;
   }
 
-  ejectDisk(drive = 0) { this.fdc.insert(drive, null, this.cpu.cycles); }
+  ejectDisk(drive = 0) { this.fdc.insert(drive, null, this.cpu.cycles, this.cpu.cycles > 0); }
 
   // the disk in drive A: (or B:), a Disk (data: its sectors; bytes(): as an .st or .msa to save)
   get disk() { return this.fdc ? this.fdc.drives[0].disk : null; }
@@ -590,7 +590,7 @@ export class AtariST {
     if (addr >= 0xff8000) {
       const s = this.cpu.s, c = this.cpu.cycles;
       this.cpu.s = 1;
-      try { return (addr & 0xffff00) === 0xfffc00 ? 0 : this.io8(addr); } catch { return 0xff; } finally { this.cpu.s = s; this.cpu.cycles = c; }
+      try { return (addr & 0xffff00) === 0xfffc00 && (addr & 0xff) < 0x20 ? 0 : this.io8(addr); } catch { return 0xff; } finally { this.cpu.s = s; this.cpu.cycles = c; }
     }
     return 0xff;
   }
