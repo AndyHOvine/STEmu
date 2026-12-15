@@ -117,15 +117,32 @@ export class Mfp {
     this.findNext();
   }
 
+  // the next time-out that does something: a timer whose interrupt is off (TOS's Timer D, the
+  // serial port's clock, every 26 cycles) isn't waited for; it is caught up when it matters
   findNext() {
     let n = Infinity;
-    for (const t of this.timers) if (t.next < n) n = t.next;
+    for (let i = 0; i < 4; i++) {
+      const t = this.timers[i];
+      if (t.next < n && (this.ier & (1 << TIMER_CHANNEL[i]) || this.onTimeout)) n = t.next;
+    }
     this.next = n;
+  }
+
+  // a delay timer's time-outs up to now made, with nothing done for them (its interrupt is off)
+  catchUp(i, now) {
+    const t = this.timers[i];
+    if (!t.period || t.next > now) return;
+    const reload = (t.data || 256) * t.period;
+    const n = Math.floor((now - t.next) / reload) + 1;
+    t.next += n * reload;
+    t.start = t.next - reload;
+    t.counter = t.data;
   }
 
   // the main counter now
   counter(i, now) {
     const t = this.timers[i];
+    this.catchUp(i, now);
     if (!t.period) return t.counter & 0xff;
     const left = Math.ceil((t.next - now) / t.period - 1e-9);
     return Math.max(1, Math.min(256, left)) & 0xff;
@@ -135,6 +152,7 @@ export class Mfp {
   run(now) {
     for (let i = 0; i < 4; i++) {
       const t = this.timers[i];
+      if (!(this.ier & (1 << TIMER_CHANNEL[i])) && !this.onTimeout) continue; // (caught up later)
       while (t.next <= now) {
         // reloaded from the holding register, and on
         t.counter = t.data;
@@ -208,8 +226,8 @@ export class Mfp {
         return;
       }
       case REG.DDR: this.ddr = v; return;
-      case REG.IERA: this.ier = (this.ier & 0xff) | (v << 8); this.ipr &= this.ier; this.update(); return;
-      case REG.IERB: this.ier = (this.ier & 0xff00) | v; this.ipr &= this.ier; this.update(); return;
+      case REG.IERA: this.setIer((this.ier & 0xff) | (v << 8), now); return;
+      case REG.IERB: this.setIer((this.ier & 0xff00) | v, now); return;
       case REG.IPRA: this.ipr &= (v << 8) | 0xff; this.update(); return;
       case REG.IPRB: this.ipr &= 0xff00 | v; this.update(); return;
       case REG.ISRA: this.isr &= (v << 8) | 0xff; this.update(); return;
@@ -250,6 +268,15 @@ export class Mfp {
       case REG.TSR: this.tsr = (this.tsr & 0x80) | (v & 0x7f); return;
       case REG.UDR: this.udr = v; return;
     }
+  }
+
+  // the interrupt enable registers: a timer's interrupt turned on, its time-outs caught up first
+  setIer(v, now) {
+    for (let i = 0; i < 4; i++) if (v & ~this.ier & (1 << TIMER_CHANNEL[i])) this.catchUp(i, now);
+    this.ier = v;
+    this.ipr &= v;
+    this.update();
+    this.findNext();
   }
 
   // a delay timer's counter kept as it is now (before its control changes)

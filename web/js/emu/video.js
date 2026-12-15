@@ -351,26 +351,29 @@ export class Video {
     for (let i = log.length - 4; i >= 0; i -= 4) cur[log[i + 1]] = log[i + 2];
     let li = 0;
     while (li < log.length && (log[li] - org) * cpc <= 0) { cur[log[li + 1]] = log[li + 3]; li += 4; }
-    // the picture's columns
-    let x0 = w, x1 = w, step = 0, shift = 0, scroll = 0;
+    // the picture's columns, x0 to x1; a pixel's index from its column: (x - p0) * step >> shift
+    // (pixels a cycle, columns a cycle)
+    let x0 = w, x1 = w, p0 = 0, step = 1, shift = 0, scroll = 0;
+    let x = 0;
     if (this.deStart >= 0) {
       const res = this.resAt(this.deStart + 16) === 1 ? 1 : 0;
-      const bytes = this.bytes();
       const ste = this.m.ste;
       scroll = ste ? (this.hscroll || this.hscrollNoFetch) : 0;
-      const extra = ste && this.hscroll ? 8 : 0;
-      this.decode(res, this.lineAddr, bytes + extra);
-      x0 = Math.max(0, (this.deStart + PIXEL_DELAY - org) * cpc);
-      x1 = Math.min(w, (this.deEnd + PIXEL_DELAY - org) * cpc);
-      // a pixel's index from its column: (x - start) * pixels a cycle / columns a cycle
-      const p0 = (this.deStart + PIXEL_DELAY - org) * cpc;
+      p0 = (this.deStart + PIXEL_DELAY - org) * cpc;
+      x0 = Math.max(0, p0);
+      x1 = Math.max(x0, Math.min(w, (this.deEnd + PIXEL_DELAY - org) * cpc));
       step = res === 1 ? 2 : 1;
       shift = cpc === 2 ? 1 : 0;
-      this.pixStart = p0;
-      if (x0 > x1) x0 = x1;
+      if (!scroll && p0 >= 0 && step === 1 << shift && (li >= log.length || (log[li] - org) * cpc >= x1)) {
+        // (the usual line: its resolution the frame's, not scrolled, no colour changed in the
+        // picture: its planes made into colours as they are read; the rest is border)
+        out.fill(cur[0], o, o + x0);
+        this.fused(res, o + x0, o + x1, cur);
+        x = x1;
+        x0 = x1 = w;
+      } else this.decode(res, this.lineAddr, this.bytes() + (ste && this.hscroll ? 8 : 0));
     }
-    const px = this.pixels, p0 = this.pixStart;
-    let x = 0;
+    const px = this.pixels;
     while (x < w) {
       // to the next palette change, or the line's end
       let end = w;
@@ -381,10 +384,41 @@ export class Video {
         const a = Math.min(end, x0);
         if (x < a) { out.fill(b, o + x, o + a); x = a; }
         const e = Math.min(end, x1);
-        for (; x < e; x++) out[o + x] = cur[px[(((x - p0) * step) >> shift) + scroll]];
+        if (x < e) {
+          if (step === 1 << shift) {
+            // (a pixel a column: the line's resolution is the frame's)
+            for (let i = x - p0 + scroll, q = o + x, qe = o + e; q < qe; q++, i++) out[q] = cur[px[i]];
+            x = e;
+          } else for (; x < e; x++) out[o + x] = cur[px[(((x - p0) * step) >> shift) + scroll]];
+        }
         if (x < end) { out.fill(b, o + x, o + end); x = end; }
       }
       if (li < log.length) { cur[log[li + 1]] = log[li + 3]; li += 4; }
+    }
+  }
+
+  // the line's words from lineAddr made into colours (cur) at out[q .. qe), a pixel a column:
+  // low resolution's groups of 4 planes, medium's of 2
+  fused(res, q, qe, cur) {
+    const mem = this.m.mem, mask = this.m.ramMask, out = this.fb;
+    let a = this.lineAddr;
+    if (res === 1) {
+      for (; q < qe; a += 4) {
+        for (let half = 0; half < 2 && q < qe; half++) {
+          let v = SPREAD[mem[(a + half) & mask]] | (SPREAD[mem[(a + 2 + half) & mask]] << 1);
+          const n = Math.min(8, qe - q);
+          for (let i = 0; i < n; i++) { out[q++] = cur[v & 15]; v >>>= 4; }
+        }
+      }
+      return;
+    }
+    for (; q < qe; a += 8) {
+      for (let half = 0; half < 2 && q < qe; half++) {
+        let v = SPREAD[mem[(a + half) & mask]] | (SPREAD[mem[(a + 2 + half) & mask]] << 1)
+          | (SPREAD[mem[(a + 4 + half) & mask]] << 2) | (SPREAD[mem[(a + 6 + half) & mask]] << 3);
+        const n = Math.min(8, qe - q);
+        for (let i = 0; i < n; i++) { out[q++] = cur[v & 15]; v >>>= 4; }
+      }
     }
   }
 

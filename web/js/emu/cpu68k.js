@@ -58,6 +58,11 @@ export class Cpu68k {
     this.ssp = 0;
     this.cycles = 0;
     this.slots = false; // the ST's 4-cycle bus slots
+    // RAM the CPU may read and write directly (no wait states, no bus errors, nothing watching):
+    // ram[ramLo .. ramHi), set by the machine; else every access goes to the bus
+    this.ram = null;
+    this.ramLo = 0;
+    this.ramHi = 0;
     this.trapFlags = null;
     this.onTrap = null;
     this.iack = null; // (level) => vector number, or -1 for the autovector
@@ -145,6 +150,12 @@ export class Cpu68k {
   busRead(addr, word, fc) {
     if (word && addr & 1) throw new Group0(3, addr >>> 0, 1, fc, fc & 2 ? 1 : 0);
     if (this.slots) { const r = this.cycles & 3; if (r) this.cycles += 4 - r; }
+    const a = addr & 0xffffff;
+    if (a < this.ramHi && a >= this.ramLo) {
+      this.cycles += 4;
+      const m = this.ram;
+      return word ? (m[a] << 8) | m[a + 1] : m[a];
+    }
     this.fc = fc;
     this.accessAddr = addr >>> 0;
     const v = word ? this.bus.read16(addr & 0xfffffe) : this.bus.read8(addr & 0xffffff);
@@ -155,6 +166,13 @@ export class Cpu68k {
   busWrite(addr, word, v, fc) {
     if (word && addr & 1) throw new Group0(3, addr >>> 0, 0, fc, 0);
     if (this.slots) { const r = this.cycles & 3; if (r) this.cycles += 4 - r; }
+    const a = addr & 0xffffff;
+    if (a < this.ramHi && a >= this.ramLo) {
+      const m = this.ram;
+      if (word) { m[a] = (v >> 8) & 0xff; m[a + 1] = v & 0xff; } else m[a] = v & 0xff;
+      this.cycles += 4;
+      return;
+    }
     this.fc = fc;
     this.accessAddr = addr >>> 0;
     if (word) this.bus.write16(addr & 0xfffffe, v & 0xffff); else this.bus.write8(addr & 0xffffff, v & 0xff);

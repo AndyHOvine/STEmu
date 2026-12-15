@@ -310,6 +310,10 @@ export class AtariST {
     const [p0, p1] = this.banks;
     const direct = this.bankCfg[0] === p0 && (p1 === 0 || this.bankCfg[1] === p1);
     this.ramLimit = direct ? this.ramSize : 0;
+    // (the CPU reads and writes RAM above the first 2K itself)
+    this.cpu.ram = this.mem;
+    this.cpu.ramLo = 0x800;
+    this.cpu.ramHi = this.ramLimit;
   }
 
   // a CPU address below 4 MB as the memory controller sends it to the chips: the byte in mem,
