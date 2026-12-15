@@ -36,7 +36,8 @@
 //
 // The picture (fb) is 384 x 276 in low resolution (768 x 276 in medium): 32 pixels of border
 // either side, and lines 34 to 309 of a 50 Hz frame (29 lines of top border, 200 of picture, 47
-// of bottom border). A 60 Hz frame's lines 5 to 262 are shown in the same place. Once a
+// of bottom border). A 60 Hz frame's lines 5 to 262 are shown in the same place, its lines'
+// picture (from cycle 52) 32 pixels in too. Once a
 // program opens the left or right border, frames are 464 wide (928 in medium), 56 pixels of
 // border on the left (the opened left border shows 52 more pixels, the right 88), until 50
 // frames go by without.
@@ -153,10 +154,13 @@ export class Video {
     this.mono = this.frameHz === 71;
     this.wide = !this.mono && this.wideHold > 0;
     this.cpc = !this.mono && this.res === 1 ? 2 : 1; // the frame's columns a cycle
-    this.origin = this.wide ? WIDE_ORIGIN : ORIGIN;
+    // (a 60 Hz frame's lines start 4 cycles sooner, and so does its sync: its picture is in the
+    // same place)
+    const start = this.frameHz === 60 ? GLUE.START_60 : GLUE.START_50;
+    this.origin = (this.wide ? WIDE_ORIGIN : ORIGIN) - (GLUE.START_50 - start);
     this.width = this.mono ? MONO_W : (this.wide ? WIDE_WIDTH : WIDTH) * this.cpc;
     this.height = this.mono ? MONO_H : FB_LINES;
-    this.left = (GLUE.START_50 + PIXEL_DELAY - this.origin) * this.cpc; // the picture's x in a normal line
+    this.left = (start + PIXEL_DELAY - this.origin) * this.cpc; // the picture's x in a normal line
     this.fbFirst = this.mono ? MONO_FIRST : this.frameHz === 50 ? FIRST_FB_LINE_50 : FIRST_FB_LINE_60;
     // (the monochrome frame's top rows come before its line 0: black)
     if (this.mono) this.fb.fill(0xff000000, 0, -MONO_FIRST * MONO_W);
