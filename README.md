@@ -24,9 +24,13 @@ does: EmuTOS (free, and allowed in a package) or your own Atari TOS (section 4, 
   prints drawn on the screen as TOS's VT52 console draws it; and, when it ends, a check of what
   it should have put back (the vectors, the MFP, the palette, the screen, the frequency)
 - The GLUE's timing (50 Hz: 313 lines of 512 cycles; 60 Hz: 263 of 508), the VBL and HBL
-  interrupts, the display enable for Timer B; the Shifter's low and medium resolutions drawn a
-  line at a time, so colours changed between lines (rasters) show where they happen; the top
-  and bottom borders opened by switching to 60 Hz at the right lines
+  interrupts, the display enable for Timer B, to the cycle: the GLUE decides where each line's
+  picture starts and ends, and how long the line is, from the resolution and the frequency at
+  the cycles it looks at them, so the top, bottom, left and right borders open, and lines of 0,
+  54, 158, 162, 186, 204 and 230 bytes (sync-scrolling, fullscreen) come, as programs make them;
+  the Shifter's low and medium resolutions with each pixel's colour looked up as it is shown,
+  so a colour changed part way along a line shows from there (rasters in the middle of a line,
+  in the border too)
 - The MFP 68901 (all four timers, event counting, the 16 interrupt channels, their priorities
   and end of interrupt), the keyboard's ACIA and IKBD (keys, mouse, joysticks, its commands, at
   the serial line's speed), the YM2149 (tones, noise, its 32-step envelopes)
@@ -503,7 +507,7 @@ m.poke(0xff8240, 7);      // poke, pokeWord, pokeLong (a register by word as the
 m.cpu;                    // d[0..7], a[0..7], pc, sr, s (supervisor), cycles, halted, stopped; getUsp(), getSsp(), step()
 m.video.fb;               // the picture: Uint32Array, video.width x video.height, 0xAABBGGRR (the canvas's byte order)
 m.video.frameCompleted;   // 1 once the frame is complete
-m.video.lastFrame;        // the last frame: { hz, displayLines (200, or more with the borders open), topOpen, bottomOpen }
+m.video.lastFrame;        // the last frame: { hz, displayLines (200, or more with the borders open), topOpen, bottomOpen, leftOpen, rightOpen, wide }
 m.pixel(x, y);            // a pixel of the 320 x 200 (640 x 200, 640 x 400) picture, the border left out
 m.screenshot();           // { width, height, rgba: Uint8Array }
 m.sound.take();           // the sound since the last take: Float32Array, stereo, interleaved (m.apu is the same)
@@ -514,8 +518,13 @@ m.saveState(); m.loadState(state);    // plain objects with typed arrays (struct
 `m.time` is the machine's time in seconds. The picture includes the border: 384 x 276 in low
 resolution, 768 x 276 in medium (32 low-resolution pixels of border each side; at 50 Hz,
 lines 34 to 309 of the frame: 29 lines of top border, 200 of picture, 47 of bottom border, so a
-program that opens the borders is seen whole), 704 x 528 in high resolution (the 640 x 400
-picture 32 pixels in and 64 lines down).
+program that opens the top and bottom borders is seen whole), 704 x 528 in high resolution
+(the 640 x 400 picture 32 pixels in and 64 lines down). Once a program opens the left or right
+border, frames are 464 x 276 (928 in medium) until 50 frames go by without: 56 pixels of
+border on the left of a normal line, the opened left border's 52 more, the right's 88 more.
+`m.video.left` is where a normal line's picture starts in the frame (32, or 56 when wide; twice
+that in medium); `m.pixel` allows for it. `m.video.lastFrame` also has `leftOpen` and
+`rightOpen` (the lines with that border open) and `wide`.
 
 **Disks.** `tools/mkdisk.mjs` makes .st images, as TOS formats them (`web/js/emu/mkdisk.js`
 is the same function, with no dependencies, which the page uses):
@@ -652,18 +661,29 @@ frames in 0.57 s; an STE 0.61 s).
   at 60 Hz) on every model; Atari's own TOS images weren't tried (none was at hand). The Mega
   STE's SCC (the serial ports at $FF8C81) and its SCU ($FF8E01) answer only so that TOS finds
   a Mega STE; they do nothing. The cartridge port is empty.
-- **The Shifter is drawn a line at a time**, at the end of each line's picture: a colour
-  changed in the middle of a line shows from the next line, and the left and right borders
-  can't be opened. The top and bottom borders open when the frequency is 60 Hz at the end of
-  line 33 or line 262, right to the line, not the cycle. High resolution (on the monochrome
-  monitor) is 501 lines of 224 cycles, the picture from line 34 to 433, its display enable for
-  the first 160 cycles of a line: from Hatari, unchecked. Its timing is the Shifter's
-  resolution's, as on the real chip: high resolution on the colour monitor (which can't show
-  it) is drawn anyway, and low or medium on the monochrome one too.
+- **The GLUE and Shifter to the cycle, as far as they are known.** Each line's writes to the
+  resolution, the frequency and the palette are kept with the cycle each write's bus access
+  began on, and the GLUE's decisions are made from them: the picture starts at cycle 4 if high
+  resolution is set there (the left border), else at 52 if 60 Hz, else at 56 if 50 Hz; it ends
+  at 164 in high resolution, else at 372 at 60 Hz, else at 376 at 50 Hz, else at 464 (the right
+  border); the line is 224 cycles in high resolution at cycle 224, else 508 at 60 Hz at 508,
+  else 512; the top and bottom borders follow the frequency at cycle 504 (500 on an STE) of
+  lines 33 and 262. These positions are Hatari's (its video.c), and the bytes they make (+26,
+  +44, +2, -2, -106) are those demo coders give, all unchecked against a real ST. Not there:
+  the GLUE's finer states (a line of 0 bytes made with high resolution at cycle 28, the STE's
+  own positions and its left border, medium resolution's overscan offsets), the Shifter's
+  plane registers carried across lines (a line's words go to the planes in turn from its
+  start), and a mix of resolutions within a line (a line is drawn in the resolution set 16
+  cycles after its picture starts). The Shifter shows a word 40 cycles after it is read
+  (Hatari's first pixel at cycle 96), and a colour from the cycle it is written. High
+  resolution (on the monochrome monitor) is 501 lines of 224 cycles, the picture from line 34
+  to 433, from cycle 4 to 164 of a line: from Hatari, unchecked. A frame is the monochrome
+  monitor's when the Shifter is in high resolution as it starts: high resolution on the colour
+  monitor (which can't show it) is drawn anyway, and low or medium on the monochrome one too.
 - **Timings from Hatari, unchecked against a real ST** (`web/js/emu/video.js` says which):
-  display enable from cycle 56 to 376 on a 50 Hz line (52 to 372 at 60 Hz), Timer B's event 28
-  cycles after it ends, the VBL 64 cycles into line 0, the first and last lines of the picture
-  (63 and 263 at 50 Hz, 34 and 234 at 60 Hz). Also unchecked: the autovector interrupts
+  Timer B's event 28 cycles after the picture ends on a line, the VBL 64 cycles into line 0,
+  the first and last lines of the picture (63 and 263 at 50 Hz, 34 and 234 at 60 Hz). Also
+  unchecked: the autovector interrupts
   waiting for the E clock (up to 10 cycles), the ACIAs' 6-cycle wait, the blitter's source
   address when NFSR skips the last read, the blitter's time (4 cycles a read and a write), and
   the Mega STE at 16 MHz (counted as twice as fast with the cache, 1.25 times without).
