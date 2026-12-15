@@ -708,6 +708,6 @@ if (!ROM) {
   }
 }
 
-prune('tos');
+if (ROM) prune('tos'); // (without EmuTOS its programs weren't asked for: kept)
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

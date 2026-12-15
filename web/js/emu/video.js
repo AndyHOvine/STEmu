@@ -8,32 +8,53 @@
 // resolution (320 x 200, 16 colours from 4 bit planes) and medium (640 x 200, 4 colours from
 // 2), with the palette's 16 words at $FF8240.
 //
-// Drawn a line at a time: each line is drawn when its display ends (cycle 376 of a 50 Hz
-// line), from the video counter and with the palette as they are then, so a palette changed
-// between lines (rasters: Timer B, or the HBL) shows from the next line. The border round the
-// picture is drawn in colour 0 as it is when each line is drawn.
+// To the cycle. Each line keeps a log of what was written to the resolution ($FF8260), the
+// sync mode ($FF820A) and the palette, with the cycle each write's bus access began on. The
+// GLUE's decisions are made from it at the cycles the GLUE makes them (cycles from the line's
+// start, its HBL):
+//
+//   DE starts at 4 if the resolution is high there; else at 52 if the sync is 60 Hz there; else
+//   at 56 if it is 50 Hz there (so a line can start 26 bytes early: the left border opened by
+//   high resolution over cycle 4; 2 bytes early: 60 Hz over cycle 52; or not at all: 60 Hz from
+//   53 to 56).
+//   DE ends at 164 if the resolution is high there (a line 106 bytes short); else at 372 if the
+//   sync is 60 Hz there; else at 376 if 50 Hz there; else at 464, where the line's blanking
+//   starts (the right border opened: 60 Hz from 373 to 376, 44 bytes more).
+//   The line is 224 cycles if the resolution is high at 224 (the monochrome monitor's), else 508
+//   if the sync is 60 Hz at 508, else 512.
+//   The picture's first and last lines (the top and bottom borders) follow the sync and the
+//   resolution at cycle 504 (500 on an STE) of the line before.
+//
+// So the borders open, and the lines' lengths vary (sync-scrolling), as programs make them by
+// switching at those cycles; the video counter moves on by what DE fetched (2 bytes each 4
+// cycles), at DE's end; Timer B's event is 28 cycles after DE ends.
+//
+// The Shifter shows a word 40 cycles after the counter reads it (a low resolution pixel a cycle,
+// medium two), and looks each pixel's colour up as it shows it: a colour changed part way
+// along a line shows from there (rasters in the middle of a line, a picture of 48 colours a
+// line), in the border too. A line's words go to the bit planes in turn from DE's start.
 //
 // The picture (fb) is 384 x 276 in low resolution (768 x 276 in medium): 32 pixels of border
 // either side, and lines 34 to 309 of a 50 Hz frame (29 lines of top border, 200 of picture, 47
-// of bottom border). A 60 Hz frame's lines 5 to 262 are shown in the same place.
+// of bottom border). A 60 Hz frame's lines 5 to 262 are shown in the same place. Once a
+// program opens the left or right border, frames are 464 wide (928 in medium), 56 pixels of
+// border on the left (the opened left border shows 52 more pixels, the right 88), until 50
+// frames go by without.
 //
 // Where the timings come from, and how sure they are (see README section 7): the line lengths,
 // line counts and the first and last lines of the picture (63 and 263 at 50 Hz, 34 and 234 at
-// 60 Hz) are those Hatari uses (its video.c) and the ST's documentation gives; DE from cycle 56
-// to 376 at 50 Hz (52 to 372 at 60 Hz), Timer B's event 28 cycles after DE ends and the VBL
-// 64 cycles into line 0 are Hatari's, unchecked here against a real ST. The borders open
-// when the sync mode is 60 Hz at the end of line 33 (the top: the picture starts at line 34)
-// or at the end of line 262 (the bottom: the picture goes on to line 310); this is right to the
-// line, not to the cycle, which is enough for programs that switch in the usual places.
+// 60 Hz) are those Hatari uses (its video.c) and the ST's documentation gives; the GLUE's
+// positions above are Hatari's, unchecked here against a real ST; the line lengths they make
+// (+26, +44, +2, -2, -106 bytes, 230 for both side borders) are those demo coders give. The
+// Shifter's 40 cycles are Hatari's too (its first pixel at cycle 96). Unchecked as well: Timer
+// B 28 cycles after DE, the VBL 64 cycles into line 0.
 //
 // High resolution (the SM124 monochrome monitor's 640 x 400): with the Shifter in resolution 2
-// the GLUE makes the monochrome monitor's frame, 501 lines of 224 cycles (71.5 Hz, a line every
-// 28 us), the picture on lines 34 to 433, DE for the first 160 cycles of a line (80 bytes).
-// Its pixels are black and white: a 1 is black when bit 0 of colour 0 is set (TOS's black on
-// white), white when it is clear. Its frame (fb) is 704 x 528, the picture in a black border of
-// 32 pixels either side and 64 above and below (4:3, square pixels). These timings are the
-// ones Hatari uses, unchecked here against a real ST. (A program that sets resolution 2 on a
-// colour monitor gets the monochrome frame too: a real colour monitor would lose its sync.)
+// at a frame's start the GLUE makes the monochrome monitor's frame, 501 lines of 224 cycles
+// (71.5 Hz, a line every 28 us), the picture on lines 34 to 433, DE from cycle 4 to 164 of a
+// line (80 bytes). Its pixels are black and white: a 1 is black when bit 0 of colour 0 is set
+// (TOS's black on white), white when it is clear. Its frame (fb) is 704 x 528, the picture in a
+// black border of 32 pixels either side and 64 above and below (4:3, square pixels).
 //
 // The STE's: the screen's low byte ($FF820D, any even address), the video counter written
 // ($FF8205/07/09), the line offset ($FF820F, words skipped at each line's end), the pixel
@@ -44,26 +65,56 @@ export const FB_LINES = 276;
 const MONO_W = 704, MONO_H = 528, MONO_FIRST = -30;
 const FIRST_FB_LINE_50 = 34;
 const FIRST_FB_LINE_60 = 5;
-const BORDER = 32; // low-resolution pixels of border either side
 
 export const TIMING = {
   50: { lineCycles: 512, lines: 313, deStart: 56, deEnd: 376, first: 63, last: 263 },
   60: { lineCycles: 508, lines: 263, deStart: 52, deEnd: 372, first: 34, last: 234 },
-  71: { lineCycles: 224, lines: 501, deStart: 0, deEnd: 160, first: 34, last: 434 },
+  71: { lineCycles: 224, lines: 501, deStart: 4, deEnd: 164, first: 34, last: 434 },
 };
+
+// the GLUE's positions (cycles from the line's start)
+export const GLUE = {
+  START_HI: 4, START_60: 52, START_50: 56,
+  END_HI: 164, END_60: 372, END_50: 376, END_BLANK: 464,
+  LINE_HI: 224, LINE_60: 508, LINE_50: 512,
+  VERTICAL: 504, VERTICAL_STE: 500,
+};
+const PIXEL_DELAY = 40; // the Shifter shows a word this long after it is read
 const TIMERB_DELAY = 28;
 const VBL_CYCLE = 64;
 const BOTTOM_OPEN_END = 310;
+// the frames: the cycle at x = 0, and the width in low resolution pixels
+const ORIGIN = GLUE.START_50 + PIXEL_DELAY - 32, WIDTH = 384;
+const WIDE_ORIGIN = GLUE.START_HI + PIXEL_DELAY - 4, WIDE_WIDTH = 464;
+const WIDE_HOLD = 50;
+
+// a byte's 8 bits spread to the low bit of 8 nibbles, the first pixel (bit 7) in the lowest
+const SPREAD = new Uint32Array(256);
+for (let b = 0; b < 256; b++) {
+  let v = 0;
+  for (let i = 0; i < 8; i++) if (b & (0x80 >> i)) v |= 1 << (i * 4);
+  SPREAD[b] = v;
+}
+
+// the line's events
+const EV_VBL = 0, EV_START = 1, EV_END = 2, EV_LENGTH = 3, EV_TIMERB = 4, EV_LINE = 5;
+const END_AT = [GLUE.END_HI, GLUE.END_50, GLUE.END_BLANK];
 
 export class Video {
   // machine: mem (RAM), ramMask, ste, and hbl(), vbl(), timerBEvent() to tell it of the
   // GLUE's signals
   constructor(machine) {
     this.m = machine;
-    this.fb = new Uint32Array(MONO_W * MONO_H);
+    this.fb = new Uint32Array(Math.max(MONO_W * MONO_H, WIDE_WIDTH * 2 * FB_LINES));
     this.pal = new Uint16Array(16);
     this.rgba = new Uint32Array(16);
-    this.pixels = new Uint8Array(640 + 64); // a line's colour numbers
+    this.lineRgba = new Uint32Array(16); // the palette as a line is drawn
+    this.pixels = new Uint8Array(1024); // a line's colour numbers
+    // this line's writes: [cycle in the line, old, new] for the resolution and the sync;
+    // [cycle, colour, old rgba, new rgba] for the palette
+    this.resLog = [];
+    this.syncLog = [];
+    this.palLog = [];
     this.reset(0);
   }
 
@@ -77,12 +128,14 @@ export class Video {
     this.hscrollNoFetch = 0; // STE: $FF8264
     this.pal.fill(0);
     this.rgba.fill(0xff000000);
+    this.resLog.length = this.syncLog.length = this.palLog.length = 0;
     this.line = 0; // the line of the frame now
     this.lineStart = now; // the cycle it began
     this.frames = 0;
     this.frameCompleted = 0;
     this.vde = false; // the picture's lines are being shown
-    this.width = 384;
+    this.wideHold = 0;
+    this.width = WIDTH;
     this.height = FB_LINES;
     this.startFrame(now);
     this.beginLine(now);
@@ -92,67 +145,155 @@ export class Video {
   // resolution
   get hz() { return (this.res & 3) === 2 ? 71 : this.sync & 2 ? 50 : 60; }
 
-  startFrame() {
-    this.frameHz = this.hz;
+  // hz: the frame's rate (the sync and resolution as the last frame ended)
+  startFrame(hz = this.hz) {
+    this.frameHz = hz;
     this.frameTiming = TIMING[this.frameHz];
     this.vcount = this.base;
     this.mono = this.frameHz === 71;
-    this.width = this.mono ? MONO_W : this.res === 1 ? 768 : 384;
+    this.wide = !this.mono && this.wideHold > 0;
+    this.cpc = !this.mono && this.res === 1 ? 2 : 1; // the frame's columns a cycle
+    this.origin = this.wide ? WIDE_ORIGIN : ORIGIN;
+    this.width = this.mono ? MONO_W : (this.wide ? WIDE_WIDTH : WIDTH) * this.cpc;
     this.height = this.mono ? MONO_H : FB_LINES;
+    this.left = (GLUE.START_50 + PIXEL_DELAY - this.origin) * this.cpc; // the picture's x in a normal line
     this.fbFirst = this.mono ? MONO_FIRST : this.frameHz === 50 ? FIRST_FB_LINE_50 : FIRST_FB_LINE_60;
     // (the monochrome frame's top rows come before its line 0: black)
     if (this.mono) this.fb.fill(0xff000000, 0, -MONO_FIRST * MONO_W);
     this.displayLines = 0;
     this.topOpen = false;
     this.bottomOpen = false;
+    this.leftOpen = 0; // lines with the left border, the right border open
+    this.rightOpen = 0;
   }
 
-  // the line's events: VBL (line 0), the draw at DE's end, Timer B, the line's end
   beginLine(now) {
-    const t = TIMING[this.hz];
     this.lineStart = now;
-    this.lineCycles = t.lineCycles;
-    this.deStart = t.deStart;
-    this.deEnd = t.deEnd;
-    this.lineDrawn = false;
-    this.timerBDone = false;
+    // (as the sync and resolution are now: the GLUE decides at cycle 224 and 508)
+    this.lineCycles = TIMING[this.hz].lineCycles;
+    this.lengthStage = 0; // 0: the check at 224 to come; 1: at 508; 2: decided
     this.vblDone = this.line !== 0;
+    this.startDone = false;
+    this.deStart = -1; // DE's start, end in the line (-1: none, not yet)
+    this.deEnd = -1;
+    this.endStage = 0; // DE's end checks done (164, 376, 464)
+    this.timerBDone = false;
+    this.counterWritten = false;
     this.m.hbl();
     this.next = this.nextEvent();
   }
 
+  // the cycle of the line's next event (and its kind in nextKind)
   nextEvent() {
     const s = this.lineStart;
-    if (!this.vblDone) return s + VBL_CYCLE;
-    if (!this.lineDrawn) return s + this.deEnd;
-    if (!this.timerBDone) return s + (this.m.mfp.aer & 8 ? this.deStart : this.deEnd) + TIMERB_DELAY;
-    return s + this.lineCycles;
+    let at = this.lineCycles, kind = EV_LINE;
+    if (!this.vblDone && VBL_CYCLE < at) { at = VBL_CYCLE; kind = EV_VBL; }
+    // (the GLUE's decisions a cycle after its compares: a write on the compare's cycle counts,
+    // and the CPU stops at an event's cycle, before the instruction that writes there)
+    if (!this.startDone) {
+      if (GLUE.START_50 + 1 < at) { at = GLUE.START_50 + 1; kind = EV_START; }
+    } else if (this.deStart >= 0 && this.deEnd < 0 && this.endStage < 3) {
+      const e = END_AT[this.endStage] + 1;
+      if (e < at) { at = e; kind = EV_END; }
+    }
+    if (this.lengthStage < 2) {
+      const l = this.lengthStage === 0 ? GLUE.LINE_HI : GLUE.LINE_60;
+      if (l <= at) { at = l; kind = EV_LENGTH; } // (before the line's end at the same cycle)
+    }
+    if (!this.timerBDone && this.deStart >= 0) {
+      let tb = -1;
+      if (this.m.mfp.aer & 8) tb = Math.max(GLUE.START_50 + 1, this.deStart + TIMERB_DELAY);
+      else if (this.deEnd >= 0) tb = this.deEnd + TIMERB_DELAY;
+      if (tb >= 0 && tb < at) { at = tb; kind = EV_TIMERB; }
+    }
+    this.nextKind = kind;
+    return s + at;
   }
 
   // the GLUE's events due by now
   run(now) {
     while (this.next <= now) {
-      const s = this.lineStart;
-      if (!this.vblDone && s + VBL_CYCLE <= now) {
-        this.vblDone = true;
-        this.m.vbl();
-      } else if (!this.lineDrawn) {
-        this.lineDrawn = true;
-        this.drawLine();
-      } else if (!this.timerBDone) {
-        this.timerBDone = true;
-        if (this.vde) this.m.timerBEvent();
-      } else {
-        this.endLine(s + this.lineCycles);
+      switch (this.nextKind) {
+        case EV_VBL: this.vblDone = true; this.m.vbl(); break;
+        case EV_START: this.startDone = true; this.decideStart(); break;
+        case EV_END: this.endCheck(); break;
+        case EV_LENGTH: this.lengthCheck(); break;
+        case EV_TIMERB: this.timerBDone = true; this.m.timerBEvent(); break;
+        default: this.endLine(); break;
       }
       this.next = this.nextEvent();
     }
   }
 
-  // the line's end: the GLUE's decisions for the next line, and the frame's end
-  endLine(at) {
+  // the resolution and the sync as they were at cycle c of the line (writes up to c counted)
+  resAt(c) { return valueAt(this.resLog, this.res, c) & 3; }
+  syncAt(c) { return valueAt(this.syncLog, this.sync, c); }
+  hzAt(c) { return this.resAt(c) === 2 ? 71 : this.syncAt(c) & 2 ? 50 : 60; }
+
+  decideStart() {
+    if (!this.vde) return;
+    let s = -1;
+    if (this.resAt(GLUE.START_HI) === 2) s = GLUE.START_HI;
+    else if (!(this.syncAt(GLUE.START_60) & 2) && this.resAt(GLUE.START_60) !== 2) s = GLUE.START_60;
+    else if (this.syncAt(GLUE.START_50) & 2 && this.resAt(GLUE.START_50) !== 2) s = GLUE.START_50;
+    if (s < 0) return;
+    this.deStart = s;
+    this.lineAddr = this.vcount;
+    this.counterWritten = false;
+    if (s < GLUE.START_60 && !this.mono) this.leftOpen++;
+  }
+
+  endCheck() {
+    const stage = this.endStage++;
+    if (stage === 0) {
+      if (this.resAt(GLUE.END_HI) === 2) this.endDisplay(GLUE.END_HI);
+    } else if (stage === 1) {
+      if (this.resAt(GLUE.END_60) !== 2 && !(this.syncAt(GLUE.END_60) & 2)) this.endDisplay(GLUE.END_60);
+      else if (this.resAt(GLUE.END_50) !== 2 && this.syncAt(GLUE.END_50) & 2) this.endDisplay(GLUE.END_50);
+    } else {
+      this.endDisplay(GLUE.END_BLANK);
+      if (!this.mono) this.rightOpen++;
+    }
+  }
+
+  lengthCheck() {
+    if (this.lengthStage === 0) {
+      if (this.resAt(GLUE.LINE_HI) === 2) { this.lineCycles = GLUE.LINE_HI; this.lengthStage = 2; } else { this.lineCycles = GLUE.LINE_50; this.lengthStage = 1; }
+    } else {
+      this.lineCycles = this.resAt(GLUE.LINE_60) !== 2 && !(this.syncAt(GLUE.LINE_60) & 2) ? GLUE.LINE_60 : GLUE.LINE_50;
+      this.lengthStage = 2;
+    }
+  }
+
+  // DE ends at cycle e of the line: the counter moves on by what it read
+  endDisplay(e) {
+    this.deEnd = e;
+    this.displayLines++;
+    if (this.counterWritten) return;
+    const ste = this.m.ste;
+    let n = this.bytes();
+    if (ste) n += this.mono ? this.lineOffset * 2 + (this.hscroll ? 2 : 0) : this.lineOffset * 2 + (this.hscroll && this.res !== 2 ? 8 : 0);
+    this.vcount = (this.lineAddr + n) & 0x3ffffe;
+  }
+
+  // the bytes DE reads on this line
+  bytes() { return this.deStart < 0 ? 0 : ((this.deEnd - this.deStart) >> 2) * 2; }
+
+  // the line's end: drawn, the GLUE's decisions for the next line, and the frame's end
+  endLine() {
+    const len = this.lineCycles;
+    if (this.deStart >= 0 && this.deEnd < 0) this.endDisplay(Math.min(len, GLUE.END_BLANK));
+    if (!this.timerBDone && this.deStart >= 0) { this.timerBDone = true; this.m.timerBEvent(); }
+    const row = this.line - this.fbFirst;
+    if (row >= 0 && row < this.height) {
+      if (this.mono) this.drawMono(row);
+      else this.drawLine(row);
+    }
+    // the picture's first and last lines, as the sync is at the GLUE's check (the resolution
+    // left out: a switch to high resolution there is a left border's)
     const next = this.line + 1;
-    const t = TIMING[this.hz];
+    const t = TIMING[this.mono ? 71 : this.syncAt(this.m.ste ? GLUE.VERTICAL_STE : GLUE.VERTICAL) & 2 ? 50 : 60];
+    const hzEnd = this.resAt(len) === 2 ? 71 : this.syncAt(len) & 2 ? 50 : 60;
     if (!this.vde && next === t.first) {
       this.vde = true;
       if (this.frameHz === 50 && next < 63) this.topOpen = true;
@@ -163,117 +304,135 @@ export class Video {
     } else if (this.vde && !this.mono && next === BOTTOM_OPEN_END) {
       this.vde = false;
     }
+    this.carryLogs(len);
+    const at = this.lineStart + len;
     if (next >= this.frameTiming.lines) {
       this.line = 0;
       this.vde = false;
       this.frames++;
       this.frameCompleted = 1;
       // the frame just ended, for tools: its lines of picture and the borders opened
-      this.lastFrame = { hz: this.frameHz, displayLines: this.displayLines, topOpen: this.topOpen, bottomOpen: this.bottomOpen };
-      this.startFrame();
+      this.lastFrame = {
+        hz: this.frameHz, displayLines: this.displayLines, topOpen: this.topOpen, bottomOpen: this.bottomOpen,
+        leftOpen: this.leftOpen, rightOpen: this.rightOpen, wide: this.wide,
+      };
+      if (this.leftOpen || this.rightOpen) this.wideHold = WIDE_HOLD;
+      else if (this.wideHold > 0) this.wideHold--;
+      this.startFrame(hzEnd);
     } else this.line = next;
     this.beginLine(at);
   }
 
-  // ---------------------------------------------------------------- drawing
-  drawLine() {
-    const row = this.line - this.fbFirst;
-    const show = row >= 0 && row < this.height;
-    if (this.mono) { this.drawMono(row, show); return; }
-    if (!this.vde) {
-      if (show) this.fb.fill(this.rgba[0], row * this.width, (row + 1) * this.width);
-      return;
+  // the writes made after the line's end (by the instruction that crossed it) kept for the next
+  carryLogs(len) {
+    for (const log of [this.resLog, this.syncLog, this.palLog]) {
+      if (!log.length) continue;
+      const step = log === this.palLog ? 4 : 3;
+      let k = 0;
+      for (let i = 0; i < log.length; i += step) {
+        if (log[i] < len) continue;
+        log[k] = log[i] - len;
+        for (let j = 1; j < step; j++) log[k + j] = log[i + j];
+        k += step;
+      }
+      log.length = k;
     }
-    this.displayLines++;
-    const m = this.m;
-    const ste = m.ste;
-    const scroll = ste ? (this.hscroll || this.hscrollNoFetch) : 0;
-    const extra = ste && this.hscroll && this.res !== 2 ? 8 : 0;
-    if (show) {
-      const mem = m.mem, mask = m.ramMask;
-      const px = this.pixels;
-      const res = this.res & 3;
-      const a0 = this.vcount;
-      const word = (a) => { a &= mask; return (mem[a] << 8) | mem[a + 1]; };
-      const out = this.fb, w = this.width, o = row * w;
-      if (res === 1) {
-        // medium: 2 planes, 640 pixels (+16 for the scroll)
-        for (let g = 0; g < 41; g++) {
-          const p0 = word(a0 + g * 4), p1 = word(a0 + g * 4 + 2);
-          for (let b = 0; b < 16; b++) {
-            const s = 15 - b;
-            px[g * 16 + b] = ((p0 >> s) & 1) | (((p1 >> s) & 1) << 1);
-          }
-        }
-        const border = this.rgba[0];
-        if (w === 768) {
-          out.fill(border, o, o + BORDER * 2);
-          for (let x = 0; x < 640; x++) out[o + BORDER * 2 + x] = this.rgba[px[x + scroll]];
-          out.fill(border, o + BORDER * 2 + 640, o + w);
-        } else {
-          out.fill(border, o, o + BORDER);
-          for (let x = 0; x < 320; x++) out[o + BORDER + x] = this.rgba[px[x * 2 + scroll]];
-          out.fill(border, o + BORDER + 320, o + w);
-        }
-      } else {
-        // low: 4 planes, 320 pixels (+16 for the scroll)
-        for (let g = 0; g < 21; g++) {
-          const a = a0 + g * 8;
-          const p0 = word(a), p1 = word(a + 2), p2 = word(a + 4), p3 = word(a + 6);
-          for (let b = 0; b < 16; b++) {
-            const s = 15 - b;
-            px[g * 16 + b] = ((p0 >> s) & 1) | (((p1 >> s) & 1) << 1) | (((p2 >> s) & 1) << 2) | (((p3 >> s) & 1) << 3);
-          }
-        }
-        const border = this.rgba[0];
-        if (w === 768) {
-          out.fill(border, o, o + BORDER * 2);
-          for (let x = 0; x < 320; x++) { const c = this.rgba[px[x + scroll]]; out[o + BORDER * 2 + x * 2] = c; out[o + BORDER * 2 + x * 2 + 1] = c; }
-          out.fill(border, o + BORDER * 2 + 640, o + w);
-        } else {
-          out.fill(border, o, o + BORDER);
-          for (let x = 0; x < 320; x++) out[o + BORDER + x] = this.rgba[px[x + scroll]];
-          out.fill(border, o + BORDER + 320, o + w);
-        }
+  }
+
+  // ---------------------------------------------------------------- drawing
+  // a line of the colour monitor's frame, at the line's end
+  drawLine(row) {
+    const out = this.fb, w = this.width, o = row * w;
+    const org = this.origin, cpc = this.cpc;
+    // the palette as the line began (this line's writes taken back), and where each changes it
+    const cur = this.lineRgba;
+    cur.set(this.rgba);
+    const log = this.palLog;
+    for (let i = log.length - 4; i >= 0; i -= 4) cur[log[i + 1]] = log[i + 2];
+    let li = 0;
+    while (li < log.length && (log[li] - org) * cpc <= 0) { cur[log[li + 1]] = log[li + 3]; li += 4; }
+    // the picture's columns
+    let x0 = w, x1 = w, step = 0, shift = 0, scroll = 0;
+    if (this.deStart >= 0) {
+      const res = this.resAt(this.deStart + 16) === 1 ? 1 : 0;
+      const bytes = this.bytes();
+      const ste = this.m.ste;
+      scroll = ste ? (this.hscroll || this.hscrollNoFetch) : 0;
+      const extra = ste && this.hscroll ? 8 : 0;
+      this.decode(res, this.lineAddr, bytes + extra);
+      x0 = Math.max(0, (this.deStart + PIXEL_DELAY - org) * cpc);
+      x1 = Math.min(w, (this.deEnd + PIXEL_DELAY - org) * cpc);
+      // a pixel's index from its column: (x - start) * pixels a cycle / columns a cycle
+      const p0 = (this.deStart + PIXEL_DELAY - org) * cpc;
+      step = res === 1 ? 2 : 1;
+      shift = cpc === 2 ? 1 : 0;
+      this.pixStart = p0;
+      if (x0 > x1) x0 = x1;
+    }
+    const px = this.pixels, p0 = this.pixStart;
+    let x = 0;
+    while (x < w) {
+      // to the next palette change, or the line's end
+      let end = w;
+      if (li < log.length) end = Math.min(w, Math.max(x, (log[li] - org) * cpc));
+      if (end > x) {
+        // the border before the picture, the picture, the border after it
+        const b = cur[0];
+        const a = Math.min(end, x0);
+        if (x < a) { out.fill(b, o + x, o + a); x = a; }
+        const e = Math.min(end, x1);
+        for (; x < e; x++) out[o + x] = cur[px[(((x - p0) * step) >> shift) + scroll]];
+        if (x < end) { out.fill(b, o + x, o + end); x = end; }
+      }
+      if (li < log.length) { cur[log[li + 1]] = log[li + 3]; li += 4; }
+    }
+  }
+
+  // n bytes from addr as pixels' colour numbers in this.pixels: low resolution's groups of 4
+  // planes (16 pixels a group), medium's of 2
+  decode(res, addr, n) {
+    const mem = this.m.mem, mask = this.m.ramMask, px = this.pixels;
+    const planes = res === 1 ? 2 : 4;
+    const groups = Math.min(Math.ceil(n / (planes * 2)), (px.length >> 4) - 1);
+    let k = 0;
+    for (let g = 0; g < groups; g++) {
+      const a = addr + g * planes * 2;
+      for (let half = 0; half < 2; half++) {
+        let v = 0;
+        for (let p = 0; p < planes; p++) v |= SPREAD[mem[(a + p * 2 + half) & mask]] << p;
+        for (let i = 0; i < 8; i++) { px[k++] = v & 15; v >>>= 4; }
       }
     }
-    this.vcount = (this.vcount + 160 + extra + (ste ? this.lineOffset * 2 : 0)) & 0x3ffffe;
+    px.fill(0, k, k + 16);
   }
 
   // a line of the monochrome monitor's frame
-  drawMono(row, show) {
+  drawMono(row) {
     const out = this.fb, w = this.width, o = row * w;
-    if (!this.vde) {
-      if (show) out.fill(0xff000000, o, o + w);
-      return;
-    }
-    this.displayLines++;
-    const m = this.m, ste = m.ste;
-    if (show) {
-      const mem = m.mem, mask = m.ramMask;
-      const white = 0xffffffff, black = 0xff000000;
-      const one = this.pal[0] & 1 ? black : white, zero = this.pal[0] & 1 ? white : black;
-      const scroll = ste ? this.hscroll : 0;
-      const a0 = this.vcount;
-      out.fill(black, o, o + 32);
-      for (let g = 0; g < 41; g++) {
-        const a = (a0 + g * 2) & mask;
-        const word = (mem[a] << 8) | mem[a + 1];
-        for (let b = 0; b < 16; b++) {
-          const x = g * 16 + b - scroll;
-          if (x >= 0 && x < 640) out[o + 32 + x] = (word >> (15 - b)) & 1 ? one : zero;
-        }
+    const white = 0xffffffff, black = 0xff000000;
+    if (this.deStart < 0) { out.fill(black, o, o + w); return; }
+    const m = this.m, mem = m.mem, mask = m.ramMask;
+    const one = this.pal[0] & 1 ? black : white, zero = this.pal[0] & 1 ? white : black;
+    const scroll = m.ste ? this.hscroll : 0;
+    const words = Math.min(41, (this.bytes() >> 1) + (scroll ? 1 : 0));
+    const a0 = this.lineAddr;
+    out.fill(black, o, o + w);
+    for (let g = 0; g < words; g++) {
+      const a = (a0 + g * 2) & mask;
+      const word = (mem[a] << 8) | mem[a + 1];
+      for (let b = 0; b < 16; b++) {
+        const x = g * 16 + b - scroll;
+        if (x >= 0 && x < 640) out[o + 32 + x] = (word >> (15 - b)) & 1 ? one : zero;
       }
-      out.fill(black, o + 32 + 640, o + w);
     }
-    this.vcount = (this.vcount + 80 + (ste ? this.lineOffset * 2 + (this.hscroll ? 2 : 0) : 0)) & 0x3ffffe;
   }
 
-  // the video counter now: during a line of the picture, where its words have been read to
+  // the video counter now: during DE, where its words have been read to
   counterNow(now) {
-    if (this.vde && !this.lineDrawn) {
+    this.run(now);
+    if (this.deStart >= 0 && this.deEnd < 0 && !this.counterWritten) {
       const c = now - this.lineStart - this.deStart;
-      if (c > 0) return (this.vcount + Math.min(this.mono ? 80 : 160, (c >> 2) * 2)) & 0x3ffffe;
+      if (c > 0) return (this.lineAddr + Math.min(((GLUE.END_BLANK - this.deStart) >> 2) * 2, (c >> 2) * 2)) & 0x3ffffe;
     }
     return this.vcount;
   }
@@ -286,6 +445,13 @@ export class Video {
     const r = (v >> 8) & 15, g = (v >> 4) & 15, b = v & 15;
     const c = ste ? (n) => (((n & 7) << 1) | (n >> 3)) * 17 : (n) => Math.round((n & 7) * 255 / 7);
     this.rgba[i] = 0xff000000 | (c(b) << 16) | (c(g) << 8) | c(r);
+  }
+
+  // a palette register written at cycle now: logged for the line's drawing
+  colourWrite(i, v, now) {
+    const old = this.rgba[i];
+    this.setColour(i, v);
+    if (this.rgba[i] !== old) this.palLog.push(now - this.lineStart, i, old, this.rgba[i]);
   }
 
   // a byte of $FF8200-$FF82FF
@@ -317,45 +483,75 @@ export class Video {
     a &= 0xff;
     if (a >= 0x40 && a < 0x60) {
       // (a byte is written to the whole register: the 68000 puts it on both halves of the bus)
-      this.setColour((a - 0x40) >> 1, (v << 8) | v);
+      this.colourWrite((a - 0x40) >> 1, (v << 8) | v, now);
       return;
     }
     switch (a) {
-      case 0x01: this.base = ((v & 0x3f) << 16) | (this.base & (ste ? 0xff00 : 0xff00)); if (ste) this.base &= ~0xff; return;
+      case 0x01: this.base = ((v & 0x3f) << 16) | (this.base & 0xff00); return;
       case 0x03: this.base = (this.base & 0x3f0000) | (v << 8); return;
-      case 0x05: if (ste) this.vcount = (this.vcount & 0xffff) | ((v & 0x3f) << 16); return;
-      case 0x07: if (ste) this.vcount = (this.vcount & 0x3f00ff) | (v << 8); return;
-      case 0x09: if (ste) this.vcount = (this.vcount & 0x3fff00) | (v & 0xfe); return;
-      case 0x0a: this.sync = v & 3; return;
+      case 0x05: if (ste) this.writeCounter((this.counterNow(now) & 0xffff) | ((v & 0x3f) << 16)); return;
+      case 0x07: if (ste) this.writeCounter((this.counterNow(now) & 0x3f00ff) | (v << 8)); return;
+      case 0x09: if (ste) this.writeCounter((this.counterNow(now) & 0x3fff00) | (v & 0xfe)); return;
+      case 0x0a: if ((v & 3) !== this.sync) { this.syncLog.push(now - this.lineStart, this.sync, v & 3); this.sync = v & 3; } return;
       case 0x0d: if (ste) this.base = (this.base & 0x3fff00) | (v & 0xfe); return;
       case 0x0f: if (ste) this.lineOffset = v; return;
-      case 0x60: this.res = v & 3; return;
+      case 0x60: if ((v & 3) !== this.res) { this.resLog.push(now - this.lineStart, this.res, v & 3); this.res = v & 3; } return;
       case 0x64: if (ste) this.hscrollNoFetch = v & 15; return;
       case 0x65: if (ste) this.hscroll = v & 15; return;
     }
   }
 
+  // the STE's video counter written: where the next words are read from (during DE, the rest
+  // of the line's are read from there on; the line drawn from its start)
+  writeCounter(v) {
+    this.vcount = v;
+    if (this.deStart >= 0 && this.deEnd < 0) this.counterWritten = true;
+  }
+
   // a whole palette register by word
-  writeColourWord(a, v) { this.setColour(((a & 0xff) - 0x40) >> 1, v); }
+  writeColourWord(a, v, now) { this.colourWrite(((a & 0xff) - 0x40) >> 1, v, now); }
 
   // ---------------------------------------------------------------- save states
   saveState() {
     return {
       base: this.base, vcount: this.vcount, sync: this.sync, res: this.res, lineOffset: this.lineOffset, hscroll: this.hscroll,
       hscrollNoFetch: this.hscrollNoFetch, pal: Array.from(this.pal), line: this.line, lineStart: this.lineStart, frames: this.frames,
-      vde: this.vde, width: this.width, height: this.height, mono: this.mono, frameHz: this.frameHz, fbFirst: this.fbFirst, lineDrawn: this.lineDrawn,
-      timerBDone: this.timerBDone, vblDone: this.vblDone, lineCycles: this.lineCycles, deStart: this.deStart, deEnd: this.deEnd,
-      topOpen: this.topOpen, bottomOpen: this.bottomOpen, displayLines: this.displayLines, fb: this.fb.slice(),
+      vde: this.vde, width: this.width, height: this.height, mono: this.mono, frameHz: this.frameHz, fbFirst: this.fbFirst,
+      lineCycles: this.lineCycles, lengthStage: this.lengthStage, vblDone: this.vblDone, startDone: this.startDone,
+      deStart: this.deStart, deEnd: this.deEnd, endStage: this.endStage, timerBDone: this.timerBDone, lineAddr: this.lineAddr,
+      counterWritten: this.counterWritten, wide: this.wide, wideHold: this.wideHold, cpc: this.cpc, origin: this.origin, left: this.left,
+      topOpen: this.topOpen, bottomOpen: this.bottomOpen, leftOpen: this.leftOpen, rightOpen: this.rightOpen, displayLines: this.displayLines,
+      resLog: this.resLog.slice(), syncLog: this.syncLog.slice(), palLog: this.palLog.slice(), fb: this.fb.slice(),
     };
   }
 
   loadState(s) {
-    const { pal, fb, ...rest } = s;
+    const { pal, fb, resLog, syncLog, palLog, ...rest } = s;
     Object.assign(this, rest);
     pal.forEach((v, i) => this.setColour(i, v));
     this.fb.set(fb.subarray(0, Math.min(fb.length, this.fb.length)));
+    this.resLog = resLog ? resLog.slice() : [];
+    this.syncLog = syncLog ? syncLog.slice() : [];
+    this.palLog = palLog ? palLog.slice() : [];
+    // (a state from before the GLUE was done to the cycle: the line goes on as if begun)
+    if (this.lengthStage === undefined) {
+      this.lengthStage = 2;
+      this.startDone = true;
+      this.deStart = -1; this.deEnd = -1; this.endStage = 3;
+      this.timerBDone = true;
+      this.lineAddr = this.vcount;
+    }
     if (this.height === undefined) this.height = FB_LINES;
+    if (this.cpc === undefined) { this.cpc = this.width === 768 ? 2 : 1; this.origin = ORIGIN; this.left = 32 * this.cpc; this.wide = false; this.wideHold = 0; }
     this.frameTiming = TIMING[this.frameHz];
     this.next = this.nextEvent();
   }
+}
+
+// a register's value at cycle c of the line: now's, with the writes after c taken back
+// (log: [cycle, old, new] each)
+function valueAt(log, now, c) {
+  let v = now;
+  for (let i = log.length - 3; i >= 0 && log[i] > c; i -= 3) v = log[i + 1];
+  return v;
 }

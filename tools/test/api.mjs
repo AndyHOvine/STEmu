@@ -1200,6 +1200,117 @@ quit:	.ds.b	1
   check('medium resolution: a 768-pixel-wide picture', med.screenshot().width === 768 && med.screenshot().height === 276);
 }
 
+// ---------------------------------------------------------------- the GLUE and Shifter to the cycle
+// The registers written at chosen cycles of a line (the CPU waiting in STEmu's ROM): a colour
+// changed part way along a line, the borders opened, the lines' lengths
+{
+  // to cycle c of line n (the next time it comes): true if there exactly
+  const to = (m, n, c) => {
+    const v = m.video;
+    while (v.line !== n) m.runLine();
+    m.runCycles(c - (m.cpu.cycles - v.lineStart));
+    return m.cpu.cycles - v.lineStart === c;
+  };
+  // writes ([cycle, address, value, 'b' or 'w']) on line n of a frame; the bytes DE read on it
+  const line = (m, n, writes) => {
+    const v = m.video;
+    let ok = to(m, n, 0);
+    v.lastLineBytes = 0;
+    for (const [c, a, val, size] of writes) {
+      ok = to(m, n, c) && ok;
+      if (size === 'w') m.pokeWord(a, val); else m.poke(a, val);
+    }
+    while (v.line === n) m.runLine();
+    return ok ? v.lastLineBytes : -1;
+  };
+  const SYNC = 0xff820a, RES = 0xff8260;
+  const cases = [
+    ['a normal line: 160 bytes', [], 160],
+    ['60 Hz over cycle 52: DE from 52, 162 bytes', [[40, SYNC, 0], [60, SYNC, 2]], 162],
+    ['60 Hz over cycle 372: DE to 372, 158 bytes', [[300, SYNC, 0], [400, SYNC, 2]], 158],
+    ['60 Hz from cycle 56: no DE, 0 bytes', [[56, SYNC, 0], [100, SYNC, 2]], 0],
+    ['high resolution over cycle 164: DE to 164, 54 bytes', [[100, RES, 2], [200, RES, 0]], 54],
+    ['the left border: high resolution over cycle 4, 186 bytes', [[0, RES, 2], [8, RES, 0]], 186],
+    ['the right border: 60 Hz from cycle 376, 204 bytes', [[376, SYNC, 0], [384, SYNC, 2]], 204],
+    ['both side borders: 230 bytes', [[0, RES, 2], [8, RES, 0], [376, SYNC, 0], [384, SYNC, 2]], 230],
+  ];
+  for (const [name, writes, want] of cases) {
+    const m = new AtariST();
+    m.runFrame();
+    const v = m.video;
+    const orig = v.endDisplay.bind(v);
+    v.endDisplay = (e) => { orig(e); v.lastLineBytes = v.bytes(); };
+    v.lastLineBytes = 0;
+    const got = line(m, 100, writes);
+    check(`GLUE: ${name}`, got === want, `${got}`);
+  }
+  {
+    // the counter moved on by the line's bytes; the line after it reads from there
+    const m = new AtariST();
+    m.runFrame();
+    const v = m.video;
+    to(m, 100, 200);
+    const a = v.counterNow(m.cpu.cycles);
+    line(m, 100, [[376, SYNC, 0], [384, SYNC, 2]]);
+    to(m, 101, 10);
+    const b = v.counterNow(m.cpu.cycles);
+    check('GLUE: the counter after a 204-byte line', b === ((a - 72) + 204), `${hex(a, 6)} ${hex(b, 6)}`);
+  }
+  {
+    // 60 Hz over cycle 508: a line of 508 cycles
+    const m = new AtariST();
+    m.runFrame();
+    const v = m.video;
+    to(m, 100, 500);
+    m.poke(SYNC, 0);
+    to(m, 100, 507);
+    const start = v.lineStart;
+    m.runCycles(4);
+    m.poke(SYNC, 2);
+    check('GLUE: 60 Hz over cycle 508, a line of 508 cycles', v.line === 101 && v.lineStart - start === 508, `${v.line} ${v.lineStart - start}`);
+  }
+  {
+    // a colour changed at cycles 200 and 300 of line 100 (row 37): shown from the pixel the
+    // Shifter shows then (a pixel a cycle, the picture's first at cycle 96), in the border too
+    const m = new AtariST();
+    m.runFrame();
+    const v = m.video;
+    const rgb = (x, y) => m.pixel(x, y) & 0xffffff;
+    line(m, 100, [[0, 0xff8240, 0x000, 'w'], [200, 0xff8240, 0x700, 'w'], [300, 0xff8240, 0x070, 'w']]);
+    m.runFrame();
+    const red = 0x0000ff, green = 0x00ff00;
+    const okRow = rgb(103, 37) === 0 && rgb(104, 37) === red && rgb(203, 37) === red && rgb(204, 37) === green && rgb(319, 37) === green;
+    const right = v.fb[(37 + 63 - v.fbFirst) * v.width + v.width - 1] & 0xffffff;
+    const left = v.fb[(37 + 63 - v.fbFirst) * v.width] & 0xffffff;
+    check('Shifter: a colour changed part way along a line, where it changed', okRow && right === green && left === 0,
+      `${hex(rgb(103, 37), 6)} ${hex(rgb(104, 37), 6)} ${hex(rgb(204, 37), 6)} ${hex(right, 6)}`);
+    check('Shifter: the next line in the colour last set', rgb(0, 38) === green && (v.fb[(38 + 63 - v.fbFirst) * v.width] & 0xffffff) === green);
+  }
+  {
+    // both side borders open on line 100: the frames after it are 464 wide, the line's first
+    // word shown 4 pixels from the left, 52 pixels before a normal line's
+    const m = new AtariST();
+    m.runFrame();
+    const v = m.video;
+    m.pokeWord(0xff8242, 0x700);
+    const addr = v.base + 37 * 160;
+    for (let f = 0; f < 2; f++) {
+      m.pokeWord(addr, 0xffff); // (plane 0 of the line's first 16 pixels: colour 1)
+      line(m, 100, [[0, RES, 2], [8, RES, 0], [376, SYNC, 0], [384, SYNC, 2]]);
+      m.runFrame();
+    }
+    const lf = v.lastFrame;
+    const row = (37 + 63 - v.fbFirst) * v.width;
+    const red = 0xff0000ff;
+    const px = (x) => v.fb[row + x] >>> 0;
+    check('Shifter: side borders opened, the frame 464 wide', lf.leftOpen === 1 && lf.rightOpen === 1 && lf.wide && v.width === 464 && m.screenshot().width === 464, JSON.stringify(lf));
+    check('Shifter: the left border\'s line shown from 52 pixels further left', px(3) !== red && px(4) === red && px(19) === red && px(20) !== red && px(v.left) !== red,
+      [3, 4, 19, 20, v.left].map((x) => hex(px(x), 8)).join(' '));
+    for (let f = 0; f < 51; f++) m.runFrame();
+    check('Shifter: 50 frames without, the frame 384 wide again', v.width === 384 && !v.wide, `${v.width}`);
+  }
+}
+
 prune();
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

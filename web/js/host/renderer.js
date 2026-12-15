@@ -162,13 +162,15 @@ export class Renderer {
   }
 
   // the picture's size on the screen: the biggest that fits, 4:3 or square pixels
-  layout(fw, fh, mono = false) {
+  // cpc: the frame's columns a low resolution pixel (2 in medium)
+  layout(fw, fh, mono = false, cpc = fw === 768 ? 2 : 1) {
     const cw = this.canvas.width, ch = this.canvas.height;
     // (by low resolution's pixels: medium's frame is twice as wide for the same picture; the
     // monochrome monitor's pixels are square)
-    const bw = mono ? fw : fw > 400 ? fw / 2 : fw;
-    // the monitor's shape: 4:3, or square pixels (medium resolution's are half as wide)
-    const ratio = this.aspect === 'square' ? bw / fh : 4 / 3;
+    const bw = mono ? fw : fw / cpc;
+    // the monitor's shape: 4:3 for the usual 384 pixels, wider when the side borders are open
+    // (a frame of 464), or square pixels (medium resolution's are half as wide)
+    const ratio = this.aspect === 'square' ? bw / fh : mono ? 4 / 3 : (4 / 3) * (bw / 384);
     let w = Math.min(cw, ch * ratio), h = w / ratio;
     if (this.integerScale) {
       const k = Math.floor(Math.min(cw / bw, ch / (bw / ratio)));
@@ -204,7 +206,7 @@ export class Renderer {
   // video: the machine's video (fb, width, height)
   draw(video) {
     const fw = video.width, fh = video.height;
-    if (this.dirty || fw !== this.frameW || fh !== this.frameH) { this.layout(fw, fh, !!video.mono); this.dirty = false; }
+    if (this.dirty || fw !== this.frameW || fh !== this.frameH) { this.layout(fw, fh, !!video.mono, video.cpc || 1); this.dirty = false; }
     if (this.gl) this.drawGl(video.fb, fw, fh); else this.draw2d(video.fb, fw, fh);
   }
 

@@ -173,7 +173,7 @@ export class AtariST {
     this.ikbd.reset(now);
     this.video.reset(now);
     this.video.sync = this.hzChoice === 50 ? 2 : 0;
-    this.video.startFrame(now);
+    this.video.startFrame();
     this.video.beginLine(now);
     this.sound.reset(now);
     this.blitter.reset();
@@ -462,7 +462,7 @@ export class AtariST {
   ioWrite16(a, v) {
     const p = a & 0xffff00;
     if (p === 0xff8600) { this.ioCheck(a); this.fdc.writeWord(a, v, this.cpu.cycles); this.reschedule(this.fdc.next); return; }
-    if (p === 0xff8200 && (a & 0xff) >= 0x40 && (a & 0xff) < 0x60) { this.ioCheck(a); this.video.writeColourWord(a, v); return; }
+    if (p === 0xff8200 && (a & 0xff) >= 0x40 && (a & 0xff) < 0x60) { this.ioCheck(a); this.video.writeColourWord(a, v, this.cpu.cycles); return; }
     if (p === 0xff8a00) { this.ioCheck(a); this.blitTime(this.blitter.write16(a, v)); return; }
     if (p === 0xff9200) { this.ioCheck(a); if ((a & 0xfe) === 2) this.padSelect = v; return; }
     if (p === 0xff8900 && ((a & 0xff) === 0x22 || (a & 0xff) === 0x24)) { this.ioCheck(a); this.sound.mwWrite(a & 0xff, v, this.cpu.cycles); return; }
@@ -630,8 +630,10 @@ export class AtariST {
     this.sound.update(this.cpu.cycles);
   }
 
+  // until the next line starts (the GLUE decides a line's length part way along it)
   runLine() {
-    this.runTo(this.video.lineStart + this.video.lineCycles);
+    const v = this.video;
+    this.runTo(v.lineStart + 1024, true);
   }
 
   // runs for n of the CPU's clock cycles
@@ -640,8 +642,10 @@ export class AtariST {
     this.sound.update(this.cpu.cycles);
   }
 
-  runTo(end) {
-    const cpu = this.cpu;
+  // lineEnd: stop when the line changes too
+  runTo(end, lineEnd = false) {
+    const cpu = this.cpu, v = this.video;
+    const line = v.line, frames = v.frames;
     let stuck = 0;
     while (cpu.cycles < end) {
       const stop = Math.min(end, this.video.next, this.mfp.next, this.ikbd.next, this.sound.dmaNext, this.fdc.next);
@@ -652,7 +656,8 @@ export class AtariST {
         }
       }
       this.events();
-      if (this.video.frameCompleted === 2) break;
+      if (v.frameCompleted === 2) break;
+      if (lineEnd && (v.line !== line || v.frames !== frames)) break;
     }
   }
 
@@ -742,9 +747,8 @@ export class AtariST {
   // (medium) or 640 x 400 (high), its border left out
   pixel(x, y) {
     const v = this.video;
-    const border = v.width === 768 ? 64 : 32;
     const top = (v.frameHz === 50 ? 63 : 34) - v.fbFirst;
-    return v.fb[(y + top) * v.width + border + x] >>> 0;
+    return v.fb[(y + top) * v.width + (v.mono ? 32 : v.left) + x] >>> 0;
   }
 
   // ---------------------------------------------------------------- save states

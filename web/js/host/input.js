@@ -193,7 +193,9 @@ export class Input {
       m.setMouse(Math.max(0, Math.min(639, x)), Math.max(0, Math.min(399, y)), this.mouseButtons);
       return;
     }
-    const x = Math.round(p.x * 384 - 32), y = Math.round(p.y * 276 - 29);
+    // (a frame 384 or, with the side borders open, 464 low resolution pixels wide)
+    const v = m.video, bw = v ? v.width / (v.cpc || 1) : 384, left = v ? v.left / (v.cpc || 1) : 32;
+    const x = Math.round(p.x * bw - left), y = Math.round(p.y * 276 - 29);
     m.setMouse(Math.max(0, Math.min(319, x)), Math.max(0, Math.min(199, y)), this.mouseButtons);
   }
 }
