@@ -10,6 +10,7 @@ game's files in `web/games/`, and change the names.
 | `zip-game.js` | a ZIP of a game's files, the program to start and its command line |
 | `ste-game.js` | an STE with 1 MB, 60 Hz, scanlines |
 | `joystick-keys.js` | keys that move the joystick |
+| `no-crt.js` | sharp pixels, no CRT effects, square pixels and whole-number scaling |
 | `itch-minimal.js` | the minimal toolbar for players, the mouse following the pointer |
 | `all-options.js` | every option, at its default |
 

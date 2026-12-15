@@ -43,7 +43,8 @@ does: EmuTOS (free, and allowed in a package) or your own Atari TOS (section 4, 
   Mega ST's and Mega STE's clock, bus errors where TOS probes for other machines' chips
 - The monochrome monitor (the SM124): high resolution, 640 x 400 at 71 Hz
 - Scaling to a 4:3 television's shape (or square pixels), with the border, scanlines,
-  whole-number scaling
+  whole-number scaling, and the CRT filter the other emulators have (bulge, rounded corners,
+  scan lines, bleed, glow, mask, tint)
 - Keyboard (the ST's keys on a PC keyboard), gamepads and keys as the joystick, the mouse
   (captured or following the pointer), touch controls on phones (a d-pad and a fire button)
 - Save states: four save and load slots per game, kept in the player's browser
@@ -101,6 +102,7 @@ Settings you can add after the file:
 | `aspect` | `aspect=square` | `4:3` (as a television) or `square` pixels |
 | `scanlines` | `scanlines=0.35` | how dark the gaps between lines are (0 to 1) |
 | `integer` | `integer=1` | whole-number scaling on or off |
+| `filter` | `filter=0` | the CRT filter on or off |
 | `mouse` | `mouse=absolute` | `capture`, `absolute` or `off` (see section 4) |
 | `title` | `title="My Game"` | name on the start screen |
 | `minimal` | `minimal=1` | minimal toolbar (see below) |
@@ -304,7 +306,7 @@ export default {
 };
 ```
 
-The minimal view keeps pause, save states, scanlines, the mouse, sound and full screen. It
+The minimal view keeps pause, save states, CRT effects, the mouse, sound and full screen. It
 hides reset, warp, load and settings, and turns their hotkeys and drag-and-drop off.
 
 ### Phones and tablets
@@ -346,7 +348,7 @@ To update the game later, build again and replace the ZIP on the same itch.io pa
 save states and saved files are kept by the program's (or disk's) contents: a changed one
 starts with none.
 
-**What players' browsers remember.** The display shape, scanlines, scaling, volume and mute
+**What players' browsers remember.** The display shape, scanlines, the CRT filter, scaling, volume and mute
 are remembered and, since itch.io serves every HTML game from the same address, follow the
 player to your other STEmu games too. Their joystick keys, mouse choice and machine are
 remembered per game. A player's choice overrides your config, but only for the settings they
@@ -384,10 +386,11 @@ actually changed. Set `persistShared: false` to keep a game's choices to itself,
 | `display.scanlines` | 0 to 1: how dark the gaps between lines are | `0` |
 | `display.integerScale` | whole-number scaling | `false` |
 | `display.smooth` | smooth (not sharp) pixels | `false` |
+| `display.filter` | the CRT filter: `true`, `false`, or its settings (below) | `true` |
 | `audio.volume` | 0 to 1 | `0.7` |
 | `audio.muted` | `true`, `false` | `false` |
 | `ui.title` | name on the start screen and toolbar | `'Atari ST'` |
-| `ui.minimal` | minimal toolbar: pause, save states, scanlines, mouse, sound, full screen only | `false` |
+| `ui.minimal` | minimal toolbar: pause, save states, CRT effects, mouse, sound, full screen only | `false` |
 | `ui.saveStates` | the save and load slots and their hotkeys | `true` |
 | `ui.toolbar`, `ui.settings` | show the toolbar / the settings panel | `true` |
 | `ui.clickToStart` | show the start screen (needed for sound) | `true` |
@@ -399,8 +402,15 @@ actually changed. Set `persistShared: false` to keep a game's choices to itself,
 | `persistShared` | share those choices with every page that uses STEmu on the same site | `true` |
 | `urlParams` | allow `?file=` style overrides in the page address | `true` |
 
+**CRT filter settings** (`display.filter`) and defaults, as the other emulators have them
+(C64Emu, PetEmu, AcornEmu...): `scale` 1, `everyNLines` 4, `linesDarkened` 3, `darkness` 10,
+`direction` `'rows'` (or `'columns'`), `bulge` 8, `corners` 17, `cornerDot` 2, `bleed` 12,
+`glow` 5, `mask` 3, `maskShape` `'dots'` (or `'stripes'`, `'stripes-gaps'`, `'slots'`),
+`maskWidth` 3, `tintColor` `'#ffb000'`, `tint` 6, `roll` -1, `rollingBar` 0. Percentages are
+0–100. With `display.scanlines` too, the scanlines are drawn first and the filter over them.
+
 **Page address overrides** (handy while testing):
-`index.html?file=games/x.zip&run=X.PRG&args=2&model=ste&memory=2048&hz=60&monitor=mono&tos=emutos&blitter=1&aspect=square&scanlines=0.35&integer=1&mouse=absolute&title=X&minimal=1&touch=1`
+`index.html?file=games/x.zip&run=X.PRG&args=2&model=ste&memory=2048&hz=60&monitor=mono&tos=emutos&blitter=1&aspect=square&scanlines=0.35&integer=1&filter=0&mouse=absolute&title=X&minimal=1&touch=1`
 (`tos=none` for no TOS, or a file name in `romPath`)
 
 ### Controls
@@ -440,6 +450,7 @@ st.downloadDisk(0);                   // the disk as a file, with what was writt
 st.setFastDisk(true);
 st.pause(true); st.paused;            // stop and start; is it stopped?
 st.setDisplay({ aspect: 'square', scanlines: 0.35, integerScale: true, smooth: false });
+st.setDisplay({ filter: { enabled: true, bulge: 0, tint: 0 } });   // the CRT filter's settings
 st.setMouseMode('absolute');
 await st.saveState(1);                // slot 1 to 4
 await st.loadState(1);
@@ -673,7 +684,8 @@ frames in 0.57 s; an STE 0.61 s).
   version. See `LICENSE`.
 - The 68000, the chips, the ROM, GEMDOS, the BIOS and XBIOS and the console were written for
   STEmu. The YM2149 comes from ZXEmu's AY; the page, toolbar, sound side and save states from
-  PCEmu (and GBEmu, ZXEmu and AmsEmu before it), by HEWCO.
+  PCEmu (and GBEmu, ZXEmu and AmsEmu before it), by HEWCO. The CRT filter (`web/js/host/crtfilter.js`)
+  is the one the other emulators share, a port of Viccy H20's, by HEWCO.
 - No Atari code is included or needed. EmuTOS (GPL v2 or later, by the EmuTOS team,
   https://emutos.sourceforge.io/) isn't in the project; a package includes it only when its
   game boots with it, with a note of where its source is (`web/roms/README.md`). The YM2149's 32 volume levels are the measured ones

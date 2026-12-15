@@ -14,7 +14,7 @@ export default {
   touchKeys: {},
   gamepad: { enabled: true },
   mouse: 'capture', // 'capture', 'absolute', 'off'
-  display: { aspect: '4:3', scanlines: 0, integerScale: false, smooth: false },
+  display: { aspect: '4:3', scanlines: 0, integerScale: false, smooth: false, filter: true }, // filter: or its settings
   audio: { volume: 0.7, muted: false },
   ui: {
     title: 'Atari ST', toolbar: true, settings: true, minimal: false, clickToStart: true, touchControls: 'auto',

@@ -5,6 +5,7 @@ import { AtariST, MODELS } from './emu/st.js';
 import { expand, pickProgram, stName } from './emu/media.js';
 import { makeDisk } from './emu/mkdisk.js';
 import { Renderer, DISPLAY_DEFAULTS } from './host/renderer.js';
+import { FILTER_DEFAULTS } from './host/crtfilter.js';
 import { Audio } from './host/audio.js';
 import { Input, DEFAULT_JOY_KEYS } from './host/input.js';
 import { createUi } from './host/ui.js';
@@ -38,8 +39,8 @@ export const DEFAULTS = {
   urlParams: true,
 };
 
-const PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'volume', 'muted', 'joyKeys', 'model', 'memory', 'blitter', 'hz', 'monitor', 'mouse', 'tos', 'fastDisk'];
-const SHARED_PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'volume', 'muted'];
+const PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'filter', 'volume', 'muted', 'joyKeys', 'model', 'memory', 'blitter', 'hz', 'monitor', 'mouse', 'tos', 'fastDisk'];
+const SHARED_PREF_KEYS = ['aspect', 'scanlines', 'integerScale', 'smooth', 'filter', 'volume', 'muted'];
 const SHARED_PREFS_KEY = 'stemu:shared';
 const DISK_PREFIX = 'stemu:disk:';
 const OWN_TOS_KEY = 'stemu:own-tos';
@@ -137,6 +138,7 @@ function urlOptions() {
   if (p.has('aspect')) display.aspect = p.get('aspect');
   if (p.has('scanlines')) display.scanlines = Number(p.get('scanlines')) || 0;
   if (p.has('integer')) display.integerScale = flag(p.get('integer'));
+  if (p.has('filter')) display.filter = flag(p.get('filter'));
   if (Object.keys(display).length) o.display = display;
   const ui = {};
   if (p.has('title')) ui.title = p.get('title');
@@ -233,6 +235,12 @@ export class STEmu {
       scanlines: this.pref('scanlines', o.display.scanlines),
       integerScale: this.pref('integerScale', o.display.integerScale),
       smooth: this.pref('smooth', o.display.smooth),
+      // the page's CRT filter (true, false or settings), with what the player changed on top
+      filter: {
+        ...FILTER_DEFAULTS,
+        ...(typeof o.display.filter === 'object' ? o.display.filter : { enabled: !!o.display.filter }),
+        ...(this.pref('filter', null) || {}),
+      },
     });
     this.audio.setVolume(this.pref('volume', o.audio.volume));
     this.audio.setMuted(this.pref('muted', o.audio.muted));
@@ -599,6 +607,11 @@ export class STEmu {
   setDisplay(opts) {
     this.renderer.configure(opts);
     for (const k of ['aspect', 'scanlines', 'integerScale', 'smooth']) if (opts[k] !== undefined) this.savePref(k, this.renderer[k]);
+    // Only the filter's settings the player changed are kept, so another game's own look (from
+    // its config) stays its own.
+    if (opts.filter !== undefined) {
+      this.savePref('filter', { ...(this.prefs.filter || {}), ...(typeof opts.filter === 'object' ? opts.filter : { enabled: !!opts.filter }) });
+    }
     this.ui.update();
     this.redraw();
   }

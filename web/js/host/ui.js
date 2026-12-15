@@ -3,6 +3,7 @@
 
 import { JOY_BUTTONS, JOY_LABELS, JOY_BITS, keyLabel } from './input.js';
 import { SLOT_COUNT } from './savestates.js';
+import { FILTER_RANGES, MASK_SHAPES } from './crtfilter.js';
 
 const ICONS = {
   reset: '<path d="M12 5V2L7 6l5 4V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/>',
@@ -40,6 +41,7 @@ const HZ_LABELS = [[50, '50 Hz (PAL, Europe)'], [60, '60 Hz (NTSC, America)']];
 const MONITOR_LABELS = [['colour', 'Colour (low and medium resolution)'], ['mono', 'Monochrome (high resolution, 71 Hz)']];
 const BLITTER_LABELS = [['', 'As the model has'], ['on', 'On'], ['off', 'Off']];
 const SCANLINES = [[0, 'Off'], [0.35, 'Light'], [0.6, 'Strong']];
+const MASK_LABELS = { stripes: 'Stripes', 'stripes-gaps': 'Stripes with gaps', slots: 'Slots', dots: 'Dots' };
 const TOS_LABELS = [['none', 'None: STEmu\'s own (programs start at once)'], ['emutos', 'EmuTOS (boots to its desktop)']];
 const MOUSE_LABELS = [['capture', 'Captured (click the picture; Esc lets go)'], ['absolute', 'Follows the pointer'], ['off', 'Off']];
 
@@ -86,7 +88,12 @@ export function createUi(app, container) {
   const bReset = btn('reset', 'Reset' + hk('reset'), () => app.reset());
   const bPause = btn('pause', 'Pause' + hk('pause'), () => app.pause(!app.paused));
   const bWarp = btn('warp', 'Warp speed' + hk('warp'), () => app.setWarp(!app.warp));
-  const bCrt = btn('crt', 'Scanlines', () => app.setDisplay({ scanlines: app.renderer.scanlines > 0 ? 0 : 0.35 }));
+  // One button for all the CRT effects: on, the CRT filter; off, the filter and the scanlines.
+  const bCrt = btn('crt', 'CRT effects', () => {
+    const r = app.renderer;
+    if (r.filter.enabled || r.scanlines > 0) app.setDisplay({ filter: { enabled: false }, scanlines: 0 });
+    else app.setDisplay({ filter: { enabled: true } });
+  });
   const bMouse = btn('mouse', 'Capture the mouse', () => { app.start(); if (document.pointerLockElement) document.exitPointerLock(); else if (canvas.requestPointerLock) canvas.requestPointerLock(); });
   const bMute = btn('sound', 'Sound', () => { app.start(); app.setMuted(!app.audio.muted); });
   const bLoad = btn('load', 'Load a program or disk', () => fileInput.click());
@@ -210,6 +217,31 @@ export function createUi(app, container) {
     return row;
   }
 
+  function filterSlider(label, key) {
+    const [min, max] = FILTER_RANGES[key];
+    const row = el('label', { class: 'st-row st-slider' }, '<span></span>');
+    row.firstChild.textContent = label;
+    const s = el('input', { type: 'range', min, max, step: 1 });
+    s.value = app.renderer.filter[key];
+    const out = el('output');
+    out.textContent = s.value;
+    s.addEventListener('input', () => {
+      out.textContent = s.value;
+      app.setDisplay({ filter: { [key]: Number(s.value) } });
+    });
+    row.append(s, out);
+    return row;
+  }
+
+  function colour(label, value, onchange) {
+    const row = el('label', { class: 'st-row' }, '<span></span>');
+    row.firstChild.textContent = label;
+    const c = el('input', { type: 'color', value });
+    c.addEventListener('input', () => onchange(c.value));
+    row.append(c);
+    return row;
+  }
+
   function keyRow(name) {
     const row = el('div', { class: 'st-row' }, '<span></span>');
     row.firstChild.textContent = JOY_LABELS[name];
@@ -278,6 +310,27 @@ export function createUi(app, container) {
         select('Scanlines', SCANLINES, SCANLINES.reduce((best, s) => (Math.abs(s[0] - r.scanlines) < Math.abs(best - r.scanlines) ? s[0] : best), 0), (v) => app.setDisplay({ scanlines: Number(v) })),
         check('Whole-number scaling', r.integerScale, (v) => app.setDisplay({ integerScale: v })),
         check('Smooth (not sharp) pixels', r.smooth, (v) => app.setDisplay({ smooth: v })),
+      ),
+      section('CRT filter',
+        check('Draw the CRT filter', r.filter.enabled, (v) => app.setDisplay({ filter: { enabled: v } })),
+        filterSlider('Pattern scale', 'scale'),
+        filterSlider('Scan lines: every n lines', 'everyNLines'),
+        filterSlider('Lines darkened', 'linesDarkened'),
+        filterSlider('Darkness (%)', 'darkness'),
+        select('Direction', [['rows', 'Rows'], ['columns', 'Columns']], r.filter.direction, (v) => app.setDisplay({ filter: { direction: v } })),
+        filterSlider('Bulge (%)', 'bulge'),
+        filterSlider('Rounded corners (%)', 'corners'),
+        filterSlider('Corner dot', 'cornerDot'),
+        filterSlider('Bleed (%)', 'bleed'),
+        filterSlider('Glow (%)', 'glow'),
+        filterSlider('Mask (%)', 'mask'),
+        select('Mask shape', MASK_SHAPES.map((m) => [m, MASK_LABELS[m]]),
+          r.filter.maskShape, (v) => app.setDisplay({ filter: { maskShape: v } })),
+        filterSlider('Stripe width', 'maskWidth'),
+        colour('Tint colour', r.filter.tintColor, (v) => app.setDisplay({ filter: { tintColor: v } })),
+        filterSlider('Tint (%)', 'tint'),
+        filterSlider('Roll per frame', 'roll'),
+        filterSlider('Rolling bar (%)', 'rollingBar'),
       ),
       section('Mouse',
         select('Mouse', MOUSE_LABELS, app.input.mouseMode, (v) => app.setMouseMode(v)),
@@ -415,7 +468,7 @@ export function createUi(app, container) {
     },
     update() {
       bWarp.classList.toggle('on', app.warp);
-      bCrt.classList.toggle('on', app.renderer.scanlines > 0);
+      bCrt.classList.toggle('on', app.renderer.scanlines > 0 || app.renderer.filter.enabled);
       bMouse.classList.toggle('on', document.pointerLockElement === canvas);
       bMute.innerHTML = icon(app.audio.muted ? 'mute' : 'sound');
       bPause.innerHTML = icon(app.paused ? 'play' : 'pause');
